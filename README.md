@@ -8,16 +8,14 @@ Telegram-бот **@EngHubRythm_bot** працює через **GitHub Actions**.
 ## Запуск на GitHub Pages — крок за кроком
 
 1. **Репозиторій.** Створи репозиторій на GitHub (наприклад `rythm_day`) і запуш цей код у гілку `main`.
-2. **Pages.** Settings → Pages → Source: **GitHub Actions**. Після першого push збірка запуститься сама,
+2. **Pages.** Settings → Pages → Build and deployment → Source: **GitHub Actions** (без цього деплой дає помилку 404). Після першого push збірка запуститься сама,
    адреса: `https://<твій-логін>.github.io/<назва-репозиторію>/`.
 3. **Firebase Authentication.** Console → Authentication → Sign-in method → увімкни **Email/Password**.
    Authentication → Settings → Authorized domains → додай `<твій-логін>.github.io`.
    (Застосунок сам створить акаунт власника при першому вході з паролем 1234.)
-4. **Firestore.** Переконайся, що база існує (Firestore Database). У проєкті використовується база
-   `ai-studio-rythmday-…`; якщо в тебе звичайна `(default)` — додай у Settings → Secrets and variables →
-   Actions → **Variables** змінну `VITE_FIRESTORE_DB_ID` = `(default)` і прибери рядок `database` у `firebase.json`.
-   Потім встав вміст `firestore.rules` у Firestore → Rules → **Publish**
-   (або `npx firebase-tools deploy --only firestore:rules`).
+4. **Firestore (нова база).** Firebase Console → Firestore Database → **Create database** → назва `(default)`,
+   режим Production, будь-який регіон (напр. `eur3`). Потім вкладка Rules → встав вміст `firestore.rules` → **Publish**.
+   Стару базу `ai-studio-…` застосунок більше не використовує.
 5. **Telegram.** Settings → Secrets and variables → Actions → **New repository secret**:
    `TELEGRAM_BOT_TOKEN` = токен бота. Відкрий бота й натисни Start. Workflow «Telegram bot»
    запускається кожні ~10 хв (можна вручну: Actions → Telegram bot → Run workflow).
