@@ -1,0 +1,6 @@
+{
+  "firestore": {
+    "database": "ai-studio-rythmday-5ba8d4fb-3121-4343-8eb1-31161862c098",
+    "rules": "firestore.rules"
+  }
+}
