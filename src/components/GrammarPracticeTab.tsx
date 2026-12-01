@@ -16,7 +16,6 @@ import {
 import {
   BookOpenCheck,
   CheckCircle2,
-  Code2,
   Lightbulb,
   Plus,
   Search,
@@ -29,19 +28,18 @@ interface GrammarPracticeTabProps {
   completedRuleIds: string[];
   tutorHistory: TutorFeedbackItem[];
   onRefresh: () => void;
-  onOpenDeveloperWindow: () => void;
 }
 
 type CategoryFilter = 'all' | 'feedback' | GrammarCategory;
 
 const FILTER_OPTIONS: Array<{ id: CategoryFilter; label: string }> = [
-  { id: 'all', label: 'Усі правила (22)' },
+  { id: 'all', label: `Усі правила (${DETAILED_GRAMMAR_RULES.length})` },
   { id: 'feedback', label: 'За фідбеком репетитора' },
   { id: 'Базова точність', label: 'Базова точність' },
   { id: 'Дієслова й часи', label: 'Дієслова й часи' },
   { id: 'Питання й структура', label: 'Питання й структура' },
   { id: 'Артиклі й іменники', label: 'Артиклі й іменники' },
-  { id: 'Прийменники й лексика B2→C1', label: 'Прийменники й лексика B2→C1' },
+  { id: 'Прийменники й лексика B2→C1', label: 'Прийменники й лексика' },
 ];
 
 function normalizeEnglishAnswer(s: string): string {
@@ -58,7 +56,6 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
   completedRuleIds,
   tutorHistory,
   onRefresh,
-  onOpenDeveloperWindow,
 }) => {
   const [viewMode, setViewMode] = useState<'trainers' | 'rules'>('trainers');
   const [trainerTab, setTrainerTab] = useState<SpecializedTrainerId>('articles');
@@ -197,7 +194,7 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-50">
-              Детальна граматика, лайфхаки й практика (A2→C1)
+              Детальна граматика, лайфхаки й практика
             </h2>
             <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
               Опрацьовано {completedRuleIds.length} з {DETAILED_GRAMMAR_RULES.length} правил · Пов’язано з фідбеком:{' '}
@@ -212,13 +209,6 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
             >
               <Plus className="h-3.5 w-3.5" />
               Запропонувати блок розробнику
-            </button>
-            <button
-              onClick={onOpenDeveloperWindow}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 whitespace-nowrap"
-            >
-              <Code2 className="h-3.5 w-3.5 text-emerald-400" />
-              Вікно розробника
             </button>
           </div>
         </div>
@@ -272,7 +262,7 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
                   : 'bg-slate-800 text-slate-300 hover:text-slate-100'
               }`}
             >
-              5 спеціалізованих тренажерів (Артиклі · Past · to be · Пари · Прийменники)
+              8 спеціалізованих тренажерів (Артиклі · Past · Інверсія · Conditionals · Пасив)
             </button>
             <button
               onClick={() => setViewMode('rules')}

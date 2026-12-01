@@ -16,7 +16,10 @@ export type SpecializedTrainerId =
   | 'past_story'
   | 'to_be_not'
   | 'verb_pairs'
-  | 'prepositions';
+  | 'prepositions'
+  | 'c1_inversion_clefts'
+  | 'c1_mixed_unreal'
+  | 'c1_participles_modals';
 
 interface SpecializedGrammarTrainersProps {
   accent: 'US' | 'UK';
@@ -47,37 +50,58 @@ const TRAINER_TABS: Array<{
   {
     id: 'articles',
     ruleId: 'trainer-articles',
-    shortLabel: 'Артиклі (a/an/the/Ø)',
+    shortLabel: '1. Артиклі (a/an/the/Ø)',
     titleUk: 'Блок правил і тренажер на артиклі (a / an / the / Ø)',
-    subtitleUk: 'Країни, загальні поняття, перша згадка та конкретні речі без зайвого "the".',
+    subtitleUk: 'Країни, інституції, абстрактні поняття, узагальнення й винятки без зайвого "the".',
   },
   {
     id: 'past_story',
     ruleId: 'trainer-past-story',
-    shortLabel: 'Past Simple + 12 дієслів',
-    titleUk: 'Тренажер збереження Past Simple у розповіді історій та 12 неправильних дієслів',
-    subtitleUk: 'Швидка перевірка V1→V2 + утримання минулого часу на всій довжині історії.',
+    shortLabel: '2. Past Simple + V2',
+    titleUk: 'Тренажер збереження Past Simple у розповіді історій та неправильних дієслів',
+    subtitleUk: 'Швидка перевірка V1→V2 + утримання минулого часу та розрізнення підступних пар (lay/lie, rise/raise).',
   },
   {
     id: 'to_be_not',
     ruleId: 'trainer-to-be-not',
-    shortLabel: '«to be» і «not»',
-    titleUk: 'Блок відпрацювання «to be» і перевірки «not»',
-    subtitleUk: "I'm not sure замість I can sure, grades were cancelled і жодного загубленого not.",
+    shortLabel: '3. «to be» і «not»',
+    titleUk: 'Блок відпрацювання «to be», заперечень «not» та інверсійних заперечень',
+    subtitleUk: "I'm not sure, grades were cancelled, neither/nor, hardly any без подвійного заперечення.",
   },
   {
     id: 'verb_pairs',
     ruleId: 'trainer-verb-pairs',
-    shortLabel: 'Точні пари дієслів',
-    titleUk: 'Модуль точних пар дієслів із фідбеку (abolish vs eradicate · improve vs upgrade · rely on vs relay)',
-    subtitleUk: 'Контрастні вправи за розділом Words used incorrectly із живими прикладами B2→C1.',
+    shortLabel: '4. Точні пари слів',
+    titleUk: 'Модуль точних пар дієслів та лексичних пасток (abolish/eradicate · imply/infer · affect/effect)',
+    subtitleUk: 'Контрастні вправи за фідбеком репетитора й точністю слововживання.',
   },
   {
     id: 'prepositions',
     ruleId: 'trainer-prepositions',
-    shortLabel: 'Прийменники після дієслів',
-    titleUk: 'Тренажер фіксованих прийменників після дієслів (depend on / wait for / good at / enter Ø)',
+    shortLabel: '5. Прийменники',
+    titleUk: 'Тренажер фіксованих прийменників (depend on · comply with · attribute to · enter Ø)',
     subtitleUk: 'Зв’язки дієслово/прикметник + прийменник, де український переклад найчастіше підводить.',
+  },
+  {
+    id: 'c1_inversion_clefts',
+    ruleId: 'trainer-c1-inversion-clefts',
+    shortLabel: '6. Інверсія та Cleft',
+    titleUk: 'Риторична точність: Інверсія (Not only · No sooner · Only after) та Cleft Sentences',
+    subtitleUk: 'Складний порядок слів у дебатах, есе та підсиленні аргументів без кальки «That what».',
+  },
+  {
+    id: 'c1_mixed_unreal',
+    ruleId: 'trainer-c1-mixed-unreal',
+    shortLabel: '7. Умовні і Subjunctive',
+    titleUk: 'Змішані умовні, інверсія (Had I / Were it not) та Unreal Past / Subjunctive',
+    subtitleUk: 'Комбінація минулої умови й теперішнього наслідку, I’d rather you + Past, It’s high time + Past.',
+  },
+  {
+    id: 'c1_participles_modals',
+    ruleId: 'trainer-c1-participles-modals',
+    shortLabel: '8. Дієприкметники, пасив і модальність',
+    titleUk: 'Participle Clauses, безособовий пасив (is thought to have), needn’t have vs Albeit',
+    subtitleUk: 'Як стискати складні речення, уникати висячих зворотів і тонко виражати контраст.',
   },
 ];
 
@@ -162,6 +186,26 @@ const ARTICLE_DRILLS: TrainerDrill[] = [
     explanationUk: 'Вперше — a trial task, вдруге (про те саме завдання) — the trial task.',
     spokenSentenceEn: 'We gave candidates a trial task, and the trial task revealed their real skills.',
   },
+  {
+    id: 'art-9',
+    tag: 'Інституції за призначенням (C1)',
+    promptUk: 'Коли мається на увазі функція закладу загалом (ув’язнення / навчання / лікування), а не конкретна будівля:',
+    sentenceEn: 'After two years in _____ university, she transferred to _____ Sorbonne in Paris.',
+    options: ['the / —', '— / the', 'a / —', 'the / the'],
+    correct: '— / the',
+    explanationUk: '«In university / at university» (навчання загалом) вживається без артикля, тоді як відомі заклади з конкретною назвою часто беруть the (the Sorbonne).',
+    spokenSentenceEn: 'After two years in university, she transferred to the Sorbonne in Paris.',
+  },
+  {
+    id: 'art-10',
+    tag: 'Унікальний одиничний об’єкт з означенням',
+    promptUk: 'Обери точну комбінацію артиклів у реченні C1:',
+    sentenceEn: '_____ research she published shed _____ light on _____ bias nobody had noticed.',
+    options: ['The / — / a', '— / a / the', 'A / the / —', 'The / the / —'],
+    correct: 'The / — / a',
+    explanationUk: 'Research уточнене зворотом «she published» → The; вираз «shed light on» — сталий без артикля; bias уперше як «одне конкретне упередження» → a bias.',
+    spokenSentenceEn: 'The research she published shed light on a bias nobody had noticed.',
+  },
 ];
 
 const IRREGULAR_12_VERBS = [
@@ -234,6 +278,36 @@ const PAST_STORY_DRILLS: TrainerDrill[] = [
     correct: 'gave / went / said',
     explanationUk: 'give → gave, go → went, say → said (без особи після себе!).',
     spokenSentenceEn: 'After the panel gave me feedback, I went home and said nothing.',
+  },
+  {
+    id: 'ps-6',
+    tag: 'seek / draw / bear (C1 V2)',
+    promptUk: 'Обери рядок із точними формами Past Simple (seek, draw, bear):',
+    sentenceEn: 'When critics attacked the play, the director _____ legal counsel, _____ a clear line, and _____ the pressure.',
+    options: ['seeked / drawed / beared', 'sought / drew / bore', 'sought / drawn / born', 'seeks / drew / bore'],
+    correct: 'sought / drew / bore',
+    explanationUk: 'seek → sought, draw → drew (drawn — це V3), bear («витримувати») → bore.',
+    spokenSentenceEn: 'When critics attacked the play, the director sought legal counsel, drew a clear line, and bore the pressure.',
+  },
+  {
+    id: 'ps-7',
+    tag: 'lie vs lay (найпідступніша пара)',
+    promptUk: 'Вона лежала на сцені, доки оператор поклав мікрофон поруч (Past Simple):',
+    sentenceEn: 'She _____ motionless on the floor while the sound engineer _____ the boom mic beside her.',
+    options: ['laid / lay', 'lay / laid', 'lied / laid', 'lain / laid'],
+    correct: 'lay / laid',
+    explanationUk: 'lie (лежати, без об’єкта) у минулому → lay! lay (покласти щось) у минулому → laid. (lied = збрехала).',
+    spokenSentenceEn: 'She lay motionless on the floor while the sound engineer laid the boom mic beside her.',
+  },
+  {
+    id: 'ps-8',
+    tag: 'arise / rise / raise',
+    promptUk: 'Обери точну пару дієслів у минулому часі:',
+    sentenceEn: 'Unexpected tensions _____ after the board _____ tuition fees.',
+    options: ['raised / rose', 'arose / raised', 'rose / risen', 'arisen / raised'],
+    correct: 'arose / raised',
+    explanationUk: 'Проблеми «виникли» самі по собі → arose (arise → arose); правління «підняло» (кого/що?) → raised (raise + об’єкт).',
+    spokenSentenceEn: 'Unexpected tensions arose after the board raised tuition fees.',
   },
 ];
 
@@ -308,6 +382,31 @@ const TO_BE_NOT_DRILLS: TrainerDrill[] = [
     ],
     explanationUk: 'Happy і worried — прикметники стану, тому обов’язкові зв’язки I’m / you’re.',
     spokenSentenceEn: "Today I'm so happy, and you're so worried.",
+  },
+  {
+    id: 'bn-7',
+    tag: 'Заборона подвійного заперечення (hardly / scarcely)',
+    promptUk: 'Слово hardly вже означає заперечення («майже не»). Обери правильний варіант:',
+    sentenceEn: 'During the Q&A session, there _____ any evidence to back up his claim.',
+    options: [
+      "wasn't hardly",
+      'was hardly',
+      "weren't almost",
+      'were hardly',
+    ],
+    correct: 'was hardly',
+    explanationUk: 'Evidence незлічуване (тому was, а не were), і після hardly слово not ЗАБОРОНЕНЕ (було б подвійне заперечення).',
+    spokenSentenceEn: 'During the Q&A session, there was hardly any evidence to back up his claim.',
+  },
+  {
+    id: 'bn-8',
+    tag: 'neither / nor + інверсія',
+    promptUk: 'Погодься з попереднім запереченням («І я теж не...» / «І колега також не...»):',
+    sentenceEn: 'The reviewer did not endorse the first draft, and _____ the producer.',
+    options: ['so did not', 'neither did', 'nor was', "neither didn't"],
+    correct: 'neither did',
+    explanationUk: 'Перше речення з did not → погоджуємося через neither/nor + did + підмет (НІКОЛИ *neither didn’t* і не *was*, бо основне дієслово endorse!).',
+    spokenSentenceEn: 'The reviewer did not endorse the first draft, and neither did the producer.',
   },
 ];
 
@@ -398,6 +497,36 @@ const VERB_PAIR_DRILLS: TrainerDrill[] = [
     explanationUk: '«Зв’язок між» — a link between; слова *recorrect* не існує — кажемо correct або fix.',
     spokenSentenceEn: 'There is a link between grades and stress, so we must correct the system.',
   },
+  {
+    id: 'vp-7',
+    tag: 'imply vs infer',
+    promptUk: 'Мовець натякає — слухач робить висновок. Обери правильну пару:',
+    sentenceEn: 'The speaker only _____ that cuts were coming, yet journalists _____ an immediate shutdown.',
+    options: [
+      'inferred / implied',
+      'implied / inferred',
+      'implied / relayed',
+      'assured / inferred',
+    ],
+    correct: 'implied / inferred',
+    explanationUk: 'Автор чи мовець натякає/має на увазі → imply; слухач/читач домислює висновок → infer.',
+    spokenSentenceEn: 'The speaker only implied that cuts were coming, yet journalists inferred an immediate shutdown.',
+  },
+  {
+    id: 'vp-8',
+    tag: 'complement vs compliment · affect vs effect',
+    promptUk: 'Обери речення БЕЗ орфографічної та змістової пастки:',
+    sentenceEn: 'Який варіант передає «Цей діалог доповнює сцену й справляє сильний ефект»?',
+    options: [
+      'The dialogue compliments the scene and has a strong affect.',
+      'The dialogue complements the scene and has a strong effect.',
+      'The dialogue complements the scene and effects it strongly.',
+      'The dialogue compliments the scene and creates a big affect.',
+    ],
+    correct: 'The dialogue complements the scene and has a strong effect.',
+    explanationUk: 'Complement (з «e») = гармонійно доповнювати; compliment = хвалити. Effect (іменник) = вплив/ефект; affect = дієслово «впливати».',
+    spokenSentenceEn: 'The dialogue complements the scene and has a strong effect.',
+  },
 ];
 
 const PREPOSITION_DRILLS: TrainerDrill[] = [
@@ -481,6 +610,348 @@ const PREPOSITION_DRILLS: TrainerDrill[] = [
     explanationUk: 'Join у значенні «приєднатися до групи/події» вживається БЕЗ прийменника (joined the committee).',
     spokenSentenceEn: 'Two new analysts joined the admissions committee.',
   },
+  {
+    id: 'pr-9',
+    tag: 'attribute X to Y · immune to',
+    promptUk: 'Обери точні прийменники у науковому чи аналітичному стилі:',
+    sentenceEn: 'Critics attribute her success _____ relentless revision, noting no artist is immune _____ self-doubt.',
+    options: ['to / to', 'for / from', 'with / of', 'on / against'],
+    correct: 'to / to',
+    explanationUk: 'Сталі зв’язки: attribute [результат] TO [причини] та be immune TO [чомусь].',
+    spokenSentenceEn: 'Critics attribute her success to relentless revision, noting no artist is immune to self-doubt.',
+  },
+  {
+    id: 'pr-10',
+    tag: 'comply with · refrain from',
+    promptUk: 'Офіційний стиль — обери точну пару прийменників:',
+    sentenceEn: 'Panelists must comply _____ the time limit and refrain _____ personal remarks.',
+    options: ['to / of', 'with / from', 'by / against', 'with / of'],
+    correct: 'with / from',
+    explanationUk: 'Дотримуватися правил — comply WITH (без to!); утримуватися від — refrain FROM + noun/V-ing.',
+    spokenSentenceEn: 'Panelists must comply with the time limit and refrain from personal remarks.',
+  },
+];
+
+const C1_INVERSION_CLEFTS_DRILLS: TrainerDrill[] = [
+  {
+    id: 'ic-1',
+    tag: 'No sooner... than',
+    promptUk: 'Обери речення з бездоганним порядком слів і парним сполучником:',
+    sentenceEn: '_____ the debate begun _____ the microphone failed.',
+    options: [
+      'No sooner had / than',
+      'No sooner had / when',
+      'Hardly had / than',
+      'No sooner did / than',
+    ],
+    correct: 'No sooner had / than',
+    explanationUk: 'Після No sooner ставимо had + підмет + V3 (begun) і обов’язковий парний сполучник than (Hardly вимагає when).',
+    spokenSentenceEn: 'No sooner had the debate begun than the microphone failed.',
+  },
+  {
+    id: 'ic-2',
+    tag: 'Only after + інверсія в 2-й частині',
+    promptUk: 'Де має стояти інверсія у конструкції «Only after...»?',
+    sentenceEn: 'Only after the pilot ended _____ how much pressure grades had created.',
+    options: [
+      'teachers realized',
+      'did teachers realize',
+      'had realized teachers',
+      'did teachers realized',
+    ],
+    correct: 'did teachers realize',
+    explanationUk: 'Підрядне речення після Only after має прямий порядок слів, а інверсія (did teachers realize) обов’язково ставиться в головній частині.',
+    spokenSentenceEn: 'Only after the pilot ended did teachers realize how much pressure grades had created.',
+  },
+  {
+    id: 'ic-3',
+    tag: 'Not until + інверсія',
+    promptUk: 'Виправ порядок слів у реченні з «Not until»:',
+    sentenceEn: 'Not until she rewrote the final monologue the tension worked.',
+    correct: 'Not until she rewrote the final monologue did the tension work.',
+    accepted: ['not until she rewrote the final monologue did the tension work'],
+    explanationUk: 'Після Not until + підрядна умова в головному реченні відбувається інверсія: did the tension work.',
+    spokenSentenceEn: 'Not until she rewrote the final monologue did the tension work.',
+  },
+  {
+    id: 'ic-4',
+    tag: 'Under no circumstances',
+    promptUk: 'Почни фразу категоричним запереченням:',
+    sentenceEn: 'Under no circumstances _____ confidential feedback with rival teams.',
+    options: [
+      'you should share',
+      'should you share',
+      'you must share',
+      'do you should share',
+    ],
+    correct: 'should you share',
+    explanationUk: 'Будь-який заперечний вираз на початку (Under no circumstances, On no account) запускає інверсію: should + you + share.',
+    spokenSentenceEn: 'Under no circumstances should you share confidential feedback with rival teams.',
+  },
+  {
+    id: 'ic-5',
+    tag: 'Little + інверсія',
+    promptUk: 'Перепиши початок речення, виправивши прямий порядок слів:',
+    sentenceEn: 'Little we suspected that the essay prompt had been leaked.',
+    correct: 'Little did we suspect that the essay prompt had been leaked.',
+    accepted: ['little did we suspect that the essay prompt had been leaked'],
+    explanationUk: 'Little на початку (= ми й не здогадувалися) вимагає інверсії did + we + suspect.',
+    spokenSentenceEn: 'Little did we suspect that the essay prompt had been leaked.',
+  },
+  {
+    id: 'ic-6',
+    tag: 'Wh-cleft без зайвого "That"',
+    promptUk: 'Позбудься кальки «That what» у розщепленому реченні:',
+    sentenceEn: 'That what divides the committee is the lack of transparent metrics.',
+    correct: 'What divides the committee is the lack of transparent metrics.',
+    accepted: ['what divides the committee is the lack of transparent metrics'],
+    explanationUk: 'Слово What саме по собі означає «те, що», тому that перед ним ставити помилково.',
+    spokenSentenceEn: 'What divides the committee is the lack of transparent metrics.',
+  },
+  {
+    id: 'ic-7',
+    tag: 'So + adj + be (інверсія наслідку)',
+    promptUk: 'Обери вишукану інверсію з «So... that»:',
+    sentenceEn: 'So compelling _____ that even her sharpest critics fell silent.',
+    options: [
+      'her rebuttal was',
+      'was her rebuttal',
+      'did her rebuttal',
+      'her rebuttal did be',
+    ],
+    correct: 'was her rebuttal',
+    explanationUk: 'Коли «So + прикметник» виноситься на початок речення, дієслово-зв’язка (was) перестрибує перед підмет: So compelling was her rebuttal that...',
+    spokenSentenceEn: 'So compelling was her rebuttal that even her sharpest critics fell silent.',
+  },
+  {
+    id: 'ic-8',
+    tag: 'It wasn’t until... that',
+    promptUk: 'Обери природний It-cleft для акценту на часі:',
+    sentenceEn: 'It was not until the final act _____ her true motive.',
+    options: [
+      'when the audience grasped',
+      'that the audience grasped',
+      'which the audience grasped',
+      'did the audience grasp',
+    ],
+    correct: 'that the audience grasped',
+    explanationUk: 'Рамка «It was not until [час] THAT [подія]» фіксує сполучник THAT (не when!) і НЕ потребує інверсії всередині that-clause.',
+    spokenSentenceEn: 'It was not until the final act that the audience grasped her true motive.',
+  },
+];
+
+const C1_MIXED_UNREAL_DRILLS: TrainerDrill[] = [
+  {
+    id: 'mu-1',
+    tag: 'Mixed Conditional (Минуле → Зараз)',
+    promptUk: 'Обери правильний зв’язок між минулим рішенням і теперішнім результатом:',
+    sentenceEn: 'If we _____ a fairer assessment model five years ago, learners _____ far more confident today.',
+    options: [
+      'introduced / would have felt',
+      'had introduced / would feel',
+      'would introduce / felt',
+      'had introduced / will feel',
+    ],
+    correct: 'had introduced / would feel',
+    explanationUk: 'Умова стосується 5 років тому (had introduced), а наслідок — today (would feel).',
+    spokenSentenceEn: 'If we had introduced a fairer assessment model five years ago, learners would feel far more confident today.',
+  },
+  {
+    id: 'mu-2',
+    tag: 'Mixed Conditional (Постійна риса → Минуле)',
+    promptUk: 'Риса характеру постійна (2-й тип), а подія трапилась учора (3-й тип):',
+    sentenceEn: 'If she _____ more assertive by nature, she _____ to the biased score yesterday.',
+    options: [
+      'were / would have objected',
+      'had been / would object',
+      'was / objected',
+      'would be / would have objected',
+    ],
+    correct: 'were / would have objected',
+    explanationUk: 'Постійна властивість («якби вона загалом була рішучішою») → If she were; конкретний вчинок учора → would have objected.',
+    spokenSentenceEn: 'If she were more assertive by nature, she would have objected to the biased score yesterday.',
+  },
+  {
+    id: 'mu-3',
+    tag: 'Інверсія без "If": Had I / Were it not',
+    promptUk: 'Виправ подвійну помилку в умовному реченні з інверсією:',
+    sentenceEn: 'If had she checked the rubric earlier, she would not panic now.',
+    correct: 'Had she checked the rubric earlier, she would not be panicking now.',
+    accepted: [
+      'had she checked the rubric earlier, she would not be panicking now',
+      'had she checked the rubric earlier, she would not panic now',
+      "had she checked the rubric earlier, she wouldn't be panicking now",
+      "had she checked the rubric earlier, she wouldn't panic now",
+    ],
+    explanationUk: 'При інверсії слово «If» обов’язково викидаємо, а на перше місце ставимо Had → Had she checked...',
+    spokenSentenceEn: 'Had she checked the rubric earlier, she would not be panicking now.',
+  },
+  {
+    id: 'mu-4',
+    tag: 'Were it not for (Якби не...)',
+    promptUk: 'Як природно сказати «Якби не підтримка менторки, цей проєкт би зірвався»?',
+    sentenceEn: '_____ the mentor’s timely intervention, the whole debate tournament would have collapsed.',
+    options: [
+      'If it were not',
+      'Were it not for',
+      'Had it not been',
+      'Unless for',
+    ],
+    correct: 'Were it not for',
+    explanationUk: 'Фіксовані формули без "If": Were it not for + іменник (або Had it not been for + іменник для суто минулого).',
+    spokenSentenceEn: "Were it not for the mentor's timely intervention, the whole debate tournament would have collapsed.",
+  },
+  {
+    id: 'mu-5',
+    tag: 'Unreal Past: It’s high time',
+    promptUk: 'Перепиши речення, застосувавши правильний час після It’s high time:',
+    sentenceEn: "It's high time we rethink how we measure progress.",
+    correct: "It's high time we rethought how we measure progress.",
+    accepted: [
+      "it's high time we rethought how we measure progress",
+      'it is high time we rethought how we measure progress',
+    ],
+    explanationUk: 'Після It’s (high/about) time + підмет завжди стоїть Past Simple (rethink → rethought), хоча мова про теперішнє.',
+    spokenSentenceEn: "It's high time we rethought how we measure progress.",
+  },
+  {
+    id: 'mu-6',
+    tag: "I'd rather YOU + Past",
+    promptUk: 'Підмети різні (I та you) — обери форму дієслова:',
+    sentenceEn: "I'd rather you _____ vague buzzwords in tomorrow's opening statement.",
+    options: ['avoid', 'avoided', 'will avoid', 'would avoid'],
+    correct: 'avoided',
+    explanationUk: 'Після I’d rather + інший підмет (you) потрібен Unreal Past (avoided).',
+    spokenSentenceEn: "I'd rather you avoided vague buzzwords in tomorrow's opening statement.",
+  },
+  {
+    id: 'mu-7',
+    tag: 'Formal Subjunctive (Mandative)',
+    promptUk: 'Академічне речення після «insisted that» — увага на 3-тю особу однини:',
+    sentenceEn: 'The committee insisted that every applicant _____ a portfolio before the interview.',
+    options: ['submits', 'submit', 'to submit', 'submitting'],
+    correct: 'submit',
+    explanationUk: 'У формальному Subjunctive після insist / recommend / demand that ставимо чистий інфінітив без -s (every applicant submit).',
+    spokenSentenceEn: 'The committee insisted that every applicant submit a portfolio before the interview.',
+  },
+  {
+    id: 'mu-8',
+    tag: 'But for + noun (умовний зворот)',
+    promptUk: 'Обери точну форму дієслова після «But for your patience» (= Якби не твоє терпіння):',
+    sentenceEn: 'But for your patience during rehearsals, I _____ out halfway through the week.',
+    options: ['drop', 'would have dropped', 'had dropped', 'will drop'],
+    correct: 'would have dropped',
+    explanationUk: '«But for + noun» замінює повну умовну частину («If it hadn’t been for...»), тому в результаті ставимо would have + V3.',
+    spokenSentenceEn: 'But for your patience during rehearsals, I would have dropped out halfway through the week.',
+  },
+];
+
+const C1_PARTICIPLES_MODALS_DRILLS: TrainerDrill[] = [
+  {
+    id: 'pm-1',
+    tag: 'Dangling Participle Check',
+    promptUk: 'Знайди єдине речення, де зворот на початку узгоджений із підметом після коми:',
+    sentenceEn: 'Який варіант не містить комічної логічної помилки?',
+    options: [
+      'Having read the whole script, several plot holes stood out immediately.',
+      'Overwhelmed by constant testing, anxiety levels rose among teens.',
+      'Having examined the raw figures, the analyst revised her forecast.',
+      'Walking into the editing bay, the raw footage looked promising.',
+    ],
+    correct: 'Having examined the raw figures, the analyst revised her forecast.',
+    explanationUk: 'Лише «the analyst» могла фізично дослідити цифри (Having examined). У решті речень сюжетні дірки читали сценарій, а кадри заходили в монтажну.',
+    spokenSentenceEn: 'Having examined the raw figures, the analyst revised her forecast.',
+  },
+  {
+    id: 'pm-2',
+    tag: 'Past Participle (V3) vs Present (-ing)',
+    promptUk: 'Когось «змусили/переконали» чи він сам це робив? Обери початок речення:',
+    sentenceEn: '_____ by the lack of transparency, several parents petitioned the school board.',
+    options: ['Frustrating', 'Frustrated', 'Having frustrate', 'To frustrate'],
+    correct: 'Frustrated',
+    explanationUk: 'Батьків розчарувала нестача прозорості (пасивний стан → V3: Frustrated by...).',
+    spokenSentenceEn: 'Frustrated by the lack of transparency, several parents petitioned the school board.',
+  },
+  {
+    id: 'pm-3',
+    tag: 'Passive Reporting: is thought to have V3',
+    promptUk: 'Повідомляємо про ймовірну причину минулої події у формальному стилі:',
+    sentenceEn: 'The leaked memo is believed _____ an abrupt shift in the debate rules last spring.',
+    options: [
+      'to trigger',
+      'to have triggered',
+      'that it triggered',
+      'triggering',
+    ],
+    correct: 'to have triggered',
+    explanationUk: 'Подія сталася у минулому (last spring), тому після is believed ставимо перфектний інфінітив to have + V3.',
+    spokenSentenceEn: 'The leaked memo is believed to have triggered an abrupt shift in the debate rules last spring.',
+  },
+  {
+    id: 'pm-4',
+    tag: "needn't have V3 vs didn't need to",
+    promptUk: 'Учасник витратив годину на виступ, але виявляється, модератор скоротив раунд ще до старту:',
+    sentenceEn: 'He _____ a twenty-minute speech; the format had already been cut to five minutes.',
+    options: [
+      "didn't need to prepare (якщо й не готував)",
+      "needn't have prepared (підготував дарма)",
+      "mustn't have prepared",
+      "shouldn't prepare",
+    ],
+    correct: "needn't have prepared (підготував дарма)",
+    explanationUk: 'Якщо людина вже виконала дію, яка виявилася непотрібною → needn’t have + V3.',
+    spokenSentenceEn: "He needn't have prepared a twenty-minute speech; the format had already been cut to five minutes.",
+  },
+  {
+    id: 'pm-5',
+    tag: "can't have V3 (впевнене спростування)",
+    promptUk: 'Запереч неможливу дію в минулому на 99%:',
+    sentenceEn: 'She checks every citation twice; she _____ that statistics line up by pure chance.',
+    options: [
+      "mustn't have invented",
+      "can't have fabricated",
+      "shouldn't fabricate",
+      "didn't have to fabricate",
+    ],
+    correct: "can't have fabricated",
+    explanationUk: 'Антонім до must have V3 («точно зробив») — лише can’t / couldn’t have V3 («не могло бути, щоб зробила»).',
+    spokenSentenceEn: "She checks every citation twice; she can't have fabricated those figures.",
+  },
+  {
+    id: 'pm-6',
+    tag: 'Despite без "of" + іменник/V-ing',
+    promptUk: 'Виправ типові помилки зі словом Despite:',
+    sentenceEn: 'Despite of she prepared thoroughly, her voice trembled at first.',
+    correct: 'Although she prepared thoroughly, her voice trembled at first.',
+    accepted: [
+      'although she prepared thoroughly, her voice trembled at first',
+      'even though she prepared thoroughly, her voice trembled at first',
+      'despite preparing thoroughly, her voice trembled at first',
+      'despite her thorough preparation, her voice trembled at first',
+    ],
+    explanationUk: 'Despite ніколи не бере «of», і після Despite ставлять іменник або герундій (-ing), тоді як перед реченням «she prepared» потрібен сполучник Although / Even though.',
+    spokenSentenceEn: 'Although she prepared thoroughly, her voice trembled at first.',
+  },
+  {
+    id: 'pm-7',
+    tag: 'Much as + clause (= Хоч як би)',
+    promptUk: 'Вишукана поступка на початку речення:',
+    sentenceEn: '_____ her passion for experimental cinema, the producer rejected the bloated budget.',
+    options: ['Despite', 'Much as I admire', 'Even though', 'Albeit'],
+    correct: 'Despite',
+    explanationUk: 'Далі йде іменникова фраза «her passion...» без дієслова, тому тут точне саме Despite («Попри її пристрасть...»).',
+    spokenSentenceEn: 'Despite her passion for experimental cinema, the producer rejected the bloated budget.',
+  },
+  {
+    id: 'pm-8',
+    tag: 'Albeit (= хоча й + прикметник/прислівник)',
+    promptUk: 'Обери слово, яке органічно вставляється перед коротким уточненням без дієслова:',
+    sentenceEn: 'The committee approved the pilot programme, _____ with strict quarterly checkpoints.',
+    options: ['whereas', 'albeit', 'despite of', 'although it'],
+    correct: 'albeit',
+    explanationUk: 'Albeit (= хоч і) ідеально поєднується з короткими означеннями та обставинами без присудка (albeit slowly / albeit with conditions).',
+    spokenSentenceEn: 'The committee approved the pilot programme, albeit with strict quarterly checkpoints.',
+  },
 ];
 
 function normalizeEn(s: string): string {
@@ -515,7 +986,10 @@ export const SpecializedGrammarTrainers: React.FC<SpecializedGrammarTrainersProp
     if (activeTrainer === 'past_story') return PAST_STORY_DRILLS;
     if (activeTrainer === 'to_be_not') return TO_BE_NOT_DRILLS;
     if (activeTrainer === 'verb_pairs') return VERB_PAIR_DRILLS;
-    return PREPOSITION_DRILLS;
+    if (activeTrainer === 'prepositions') return PREPOSITION_DRILLS;
+    if (activeTrainer === 'c1_inversion_clefts') return C1_INVERSION_CLEFTS_DRILLS;
+    if (activeTrainer === 'c1_mixed_unreal') return C1_MIXED_UNREAL_DRILLS;
+    return C1_PARTICIPLES_MODALS_DRILLS;
   }, [activeTrainer]);
 
   const correctCount = useMemo(() => {
@@ -582,7 +1056,7 @@ export const SpecializedGrammarTrainers: React.FC<SpecializedGrammarTrainersProp
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
             <Compass className="h-3.5 w-3.5" />
-            5 інтерактивних тренажерів за граматикою та фідбеком
+            {TRAINER_TABS.length} інтерактивних тренажерів за граматикою та фідбеком
           </p>
           <h3 className="mt-1 text-lg font-bold text-slate-50">{meta.titleUk}</h3>
           <p className="mt-0.5 text-xs text-slate-400">{meta.subtitleUk}</p>
@@ -762,8 +1236,60 @@ export const SpecializedGrammarTrainers: React.FC<SpecializedGrammarTrainersProp
           <span><strong className="text-emerald-300">listen to</strong> (слухати)</span>
           <span><strong className="text-emerald-300">good at</strong> (здібний до)</span>
           <span><strong className="text-emerald-300">afraid of</strong> (боятися)</span>
-          <span><strong className="text-emerald-300">work as</strong> (працювати ким)</span>
+          <span><strong className="text-emerald-300">attribute to</strong> (приписувати)</span>
+          <span><strong className="text-emerald-300">comply with</strong> (дотримуватись)</span>
           <span><strong className="text-amber-300">enter Ø / join Ø</strong> (без прийменника!)</span>
+        </div>
+      )}
+
+      {activeTrainer === 'c1_inversion_clefts' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+            <p className="font-bold text-emerald-300">Інверсія на старті = порядок як у питанні</p>
+            <p className="text-slate-300">
+              <em>Not only / Never / Seldom / Little + aux + S + V</em> · <em>Hardly... when</em> · <em>No sooner... than</em> · у <em>Only after / Not until</em> інверсія в <strong>2-й частині</strong>!
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+            <p className="font-bold text-emerald-300">Cleft Sentences без кальки</p>
+            <p className="text-slate-300">
+              <strong>What matters is...</strong> (ніколи <em>That what</em>!) · <strong>It wasn&apos;t until X that Y</strong> (без when!).
+            </p>
+          </div>
+        </div>
+      )}
+
+      {activeTrainer === 'c1_mixed_unreal' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+            <p className="font-bold text-emerald-300">Mixed Conditionals + Інверсія без If</p>
+            <p className="text-slate-300">
+              Минула причина → зараз: <strong>If S had V3, S would V</strong>. Інверсія: <strong>Had we known...</strong>, <strong>Were it not for...</strong> (ніколи <em>If had</em>!).
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+            <p className="font-bold text-emerald-300">Unreal Past &amp; Subjunctive</p>
+            <p className="text-slate-300">
+              <strong>It&apos;s high time + Past</strong> · <strong>I&apos;d rather you + Past</strong> · офіційне <strong>insist / essential that S + V</strong> (без -s!).
+            </p>
+          </div>
+        </div>
+      )}
+
+      {activeTrainer === 'c1_participles_modals' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+            <p className="font-bold text-emerald-300">Participles &amp; Reporting</p>
+            <p className="text-slate-300">
+              Підмет одразу після коми має збігатися з дієприкметниковим зворотом. Минуле в пасивному звітуванні: <strong>is thought to have V3</strong>.
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+            <p className="font-bold text-emerald-300">Модальність і контраст</p>
+            <p className="text-slate-300">
+              <strong>needn&apos;t have V3</strong> = зробив дарма · <strong>Despite + noun/-ing</strong> (БЕЗ of!) · <strong>Albeit + adj/adv</strong>.
+            </p>
+          </div>
         </div>
       )}
 

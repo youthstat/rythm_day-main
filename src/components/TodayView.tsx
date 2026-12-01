@@ -5,17 +5,25 @@ import { DEFAULT_CUSTOM_SECTIONS } from '../data/curriculumData.ts';
 import { QuickNoteModal, QuickTaskModal, type TaskTrack } from './QuickAddModals.tsx';
 import type { EnglishTab } from './EnglishWorkspace.tsx';
 import {
+  DEFAULT_REMINDER_SETTINGS,
+  getBrowserNotificationStatus,
+  requestBrowserNotificationPermission,
+} from '../lib/notifications.ts';
+import {
   AlertTriangle,
   ArrowRight,
+  Award,
+  Bell,
   Calendar,
   Check,
   CheckCircle2,
   Circle,
   Clock,
-  Code2,
   Eye,
   EyeOff,
   Feather,
+  Flame,
+  Gift,
   Languages,
   Layers,
   MessageCircle,
@@ -37,12 +45,11 @@ interface TodayViewProps {
     englishTab?: EnglishTab
   ) => void;
   onRefresh: () => void;
-  onOpenDeveloperWindow?: () => void;
 }
 
 const TRACK_LABELS: Record<string, string> = {
   general: 'Загальне',
-  english: 'Англійська B2→C1',
+  english: 'Англійська',
   yoga: 'Йога',
   debates: 'Дебати',
   self_dev: 'Щось нове',
@@ -53,12 +60,13 @@ export const TodayView: React.FC<TodayViewProps> = ({
   dashboard,
   onOpenTrack,
   onRefresh,
-  onOpenDeveloperWindow,
 }) => {
   const [minimalLoading, setMinimalLoading] = useState(false);
   const [yogaLoading, setYogaLoading] = useState(false);
   const [selfDevLoading, setSelfDevLoading] = useState(false);
+  const [claimLoading, setClaimLoading] = useState(false);
   const [minimalMessage, setMinimalMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Quick Modals
   const [taskModalTrack, setTaskModalTrack] = useState<TaskTrack | null>(null);
@@ -205,12 +213,15 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   const handleToggleYoga = async () => {
     setYogaLoading(true);
+    setActionError(null);
     try {
       await apiFetch('/api/yoga/toggle', {
         method: 'POST',
         body: JSON.stringify({ done: !plan.yogaDone }),
       });
       onRefresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Не вдалося оновити відмітку йоги');
     } finally {
       setYogaLoading(false);
     }
@@ -218,12 +229,15 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   const handleToggleSelfDev = async () => {
     setSelfDevLoading(true);
+    setActionError(null);
     try {
       await apiFetch('/api/self-dev/toggle', {
         method: 'POST',
         body: JSON.stringify({ done: !plan.selfDevDone }),
       });
       onRefresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Не вдалося оновити відмітку');
     } finally {
       setSelfDevLoading(false);
     }
@@ -232,6 +246,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const handleMinimalDay = async () => {
     setMinimalLoading(true);
     setMinimalMessage(null);
+    setActionError(null);
     try {
       await apiFetch('/api/daily/minimal-day', { method: 'POST' });
       setMinimalMessage(
@@ -246,16 +261,50 @@ export const TodayView: React.FC<TodayViewProps> = ({
   };
 
   const handleToggleTask = async (task: PersonalTaskItem) => {
-    await apiFetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ completed: !task.completed }),
-    });
-    onRefresh();
+    setActionError(null);
+    try {
+      await apiFetch(`/api/tasks/${task.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ completed: !task.completed }),
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Не вдалося оновити завдання');
+    }
   };
 
   const handleDeleteTask = async (taskId: number) => {
-    await apiFetch(`/api/tasks/${taskId}`, { method: 'DELETE' });
-    onRefresh();
+    setActionError(null);
+    try {
+      await apiFetch(`/api/tasks/${taskId}`, { method: 'DELETE' });
+      onRefresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Не вдалося видалити завдання');
+    }
+  };
+
+  const handleClaimDailyGift = async () => {
+    setClaimLoading(true);
+    setActionError(null);
+    try {
+      const res = await apiFetch<{
+        claimed: boolean;
+        alreadyClaimed: boolean;
+        xpEarned: number;
+        sparksEarned: number;
+        dayInCycle: number;
+      }>('/api/gamification/claim-daily', { method: 'POST' });
+      if (res.claimed) {
+        setMinimalMessage(
+          `Щоденну нагороду за День ${res.dayInCycle} отримано: +${res.xpEarned} XP та +${res.sparksEarned} іскор!`
+        );
+      }
+      onRefresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Не вдалося отримати щоденну нагороду');
+    } finally {
+      setClaimLoading(false);
+    }
   };
 
   const visibleTasks = useMemo(() => {
@@ -276,7 +325,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const schedule = dashboard.user.scheduleJson || [];
   const nextTrack = nextUnfinishedTrack();
   const nextTrackNames: Record<string, string> = {
-    english: 'Англійська B2→C1',
+    english: 'Англійська',
     debates: 'Дебати',
     self_dev: 'Щось нове',
     screenwriting: 'Сценаристика',
@@ -402,34 +451,34 @@ export const TodayView: React.FC<TodayViewProps> = ({
               >
                 Відкрити слова дня і вправи
               </button>
+              <button
+                onClick={() => onOpenTrack('english', 'grammar')}
+                className="w-full min-h-[40px] rounded-xl border border-emerald-700/60 bg-emerald-950/30 px-3 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60"
+              >
+                Граматика, лайфхаки й 8 тренажерів
+              </button>
               <div className="grid grid-cols-2 gap-2">
                 <button
-                  onClick={() => onOpenTrack('english', 'grammar')}
-                  className="col-span-2 min-h-[40px] rounded-xl border border-emerald-700/60 bg-emerald-950/30 px-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60"
-                >
-                  Граматика, лайфхаки й практика (22 правила)
-                </button>
-                <button
                   onClick={() => onOpenTrack('english', 'words_practice')}
-                  className="min-h-[40px] rounded-xl border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  className="min-h-[38px] rounded-xl border border-slate-700 px-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
                 >
-                  6 ігор зі слів
+                  9 вправ і пастки
                 </button>
                 <button
                   onClick={() => onOpenTrack('english', 'translation')}
-                  className="min-h-[40px] rounded-xl border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  className="min-h-[38px] rounded-xl border border-slate-700 px-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
                 >
                   Текст і питання
                 </button>
                 <button
                   onClick={() => onOpenTrack('english', 'phrases')}
-                  className="min-h-[40px] rounded-xl border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  className="min-h-[38px] rounded-xl border border-slate-700 px-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
                 >
                   Фрази й вирази
                 </button>
                 <button
                   onClick={() => onOpenTrack('english', 'tutor_feedback')}
-                  className="min-h-[40px] rounded-xl border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  className="min-h-[38px] rounded-xl border border-slate-700 px-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
                 >
                   Фідбек репетитора
                 </button>
@@ -437,7 +486,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   onClick={() => setTaskModalTrack('english')}
-                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Завдання
@@ -447,7 +496,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                     setNoteDefaultTitle(undefined);
                     setNoteModalTrack('english');
                   }}
-                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
                 >
                   <StickyNote className="h-3.5 w-3.5" />
                   Нотатка
@@ -768,26 +817,55 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top Today Header Summary */}
+      {actionError && (
+        <div className="rounded-xl border border-rose-900 bg-rose-950/50 px-4 py-3 text-xs font-medium text-rose-200">
+          {actionError}
+        </div>
+      )}
+
+      {/* Top Today Header Summary + Completion Gauge */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-7">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-          <div>
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-2 flex-1 min-w-0">
             <p className="text-sm font-medium capitalize text-slate-400">
               {formatKyivDate(dashboard.today)}
               {plan.isMinimalDay && ' · Мінімальний день'}
             </p>
-            <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-50 tabular-nums">
-              Виконано {completedCount} з 5
-            </h1>
-            <p className="mt-2 text-sm text-slate-300">
+            <div className="flex flex-wrap items-baseline gap-3">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-50 tabular-nums">
+                Виконано {completedCount} з 5
+              </h1>
+              <span className="text-sm font-semibold text-emerald-400 tabular-nums">
+                {dashboard.gamification.todayCompletion.overallPercent}% плану дня
+              </span>
+            </div>
+
+            {/* Today's Real Completion Meter */}
+            <div className="max-w-xl space-y-1.5 pt-1">
+              <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                  style={{ width: `${dashboard.gamification.todayCompletion.overallPercent}%` }}
+                />
+              </div>
+              <p className="text-xs text-slate-400 tabular-nums">
+                Напрями: {dashboard.gamification.todayCompletion.tracksDone}/5 ·{' '}
+                Завдання сьогодні: {dashboard.gamification.todayCompletion.tasksDoneToday}/
+                {dashboard.gamification.todayCompletion.tasksTotalToday} ·{' '}
+                Вправи зі слів: {dashboard.gamification.todayCompletion.exercisesDoneToday}
+                {dashboard.gamification.todayCheckedIn ? ' · Щоденний бонус забрано ✓' : ''}
+              </p>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-300">
               {dashboard.adaptive.messageUk}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               onClick={() => onOpenTrack(nextTrack)}
-              className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 whitespace-nowrap shrink-0"
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 whitespace-nowrap shrink-0"
             >
               <span>
                 {completedCount === 5
@@ -821,18 +899,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
               className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
               <Pencil className="h-3.5 w-3.5" />
-              Редагувати розділи
+              Розділи
             </button>
-
-            {onOpenDeveloperWindow && (
-              <button
-                onClick={onOpenDeveloperWindow}
-                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-              >
-                <Code2 className="h-3.5 w-3.5 text-emerald-400" />
-                Вікно розробника
-              </button>
-            )}
 
             {!plan.isMinimalDay && completedCount < 5 && (
               <button
@@ -847,10 +915,35 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </div>
 
         {minimalMessage && (
-          <p className="mt-4 text-xs text-slate-300 border-t border-slate-800 pt-3">
+          <p className="mt-4 text-xs text-emerald-300 border-t border-slate-800 pt-3">
             {minimalMessage}
           </p>
         )}
+
+        {/* Compact Reminders Strip */}
+        {(() => {
+          const rem = dashboard.user.reminderSettingsJson || DEFAULT_REMINDER_SETTINGS;
+          const perm = getBrowserNotificationStatus();
+          if (!rem.enabled) return null;
+          return (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-400 tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <Bell className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                Нагадування щодня о <strong className="text-slate-200">{rem.studyTime}</strong> · за{' '}
+                {rem.taskLeadMinutes} хв до дедлайнів завдань
+              </span>
+              {perm === 'default' && (
+                <button
+                  type="button"
+                  onClick={() => void requestBrowserNotificationPermission().then(() => onRefresh())}
+                  className="text-xs font-semibold text-emerald-400 hover:underline"
+                >
+                  Увімкнути push-сповіщення →
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Daily Schedule Strip */}
         {schedule.length > 0 && (
@@ -910,6 +1003,140 @@ export const TodayView: React.FC<TodayViewProps> = ({
         )}
       </section>
 
+      {/* Gamified Daily Visit Streak & 7-Day Reward Ladder */}
+      {(() => {
+        const g = dashboard.gamification;
+        return (
+          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                  <Gift className="h-5 w-5 text-amber-300 shrink-0" />
+                  <h2 className="text-base sm:text-lg font-bold text-slate-100">
+                    Щоденний вхід і нагороди
+                  </h2>
+                  <span className="text-xs font-semibold text-emerald-400 tabular-nums">
+                    Рівень {g.level} · {g.levelTitleUk}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 tabular-nums">
+                  Серія входів поспіль: <strong className="text-amber-300">{g.currentVisitStreak} дн.</strong> ·{' '}
+                  Рекорд: {g.bestVisitStreak} дн. · Усього днів у мережі: {g.totalVisitDays} ·{' '}
+                  Досвід: {g.xp} XP · Іскор: <strong className="text-emerald-300">{g.sparks}</strong>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  disabled={g.todayCheckedIn || claimLoading}
+                  onClick={handleClaimDailyGift}
+                  className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    g.todayCheckedIn
+                      ? 'border border-emerald-700/70 bg-emerald-950/35 text-emerald-300 cursor-default'
+                      : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                  }`}
+                >
+                  {g.todayCheckedIn ? (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" />
+                      Нагороду за сьогодні отримано
+                    </>
+                  ) : (
+                    <>
+                      <Gift className="h-4 w-4" />
+                      {claimLoading
+                        ? 'Нарахування...'
+                        : `Забрати: +${g.nextCheckInReward.xp} XP · +${g.nextCheckInReward.sparks} іскор`}
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenTrack('progress')}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                >
+                  <Award className="h-4 w-4 text-amber-300" />
+                  Відзнаки ({g.unlockedBadges.length}/{g.allBadgesCatalog.length})
+                </button>
+              </div>
+            </div>
+
+            {/* Level XP Progress Bar */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+                <span>
+                  Прогрес рівня {g.level} → {g.level + 1}
+                </span>
+                <span>
+                  {g.xpIntoLevel} / {g.xpForNextLevel} XP ({g.levelProgressPct}%)
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-amber-400 transition-all duration-500"
+                  style={{ width: `${g.levelProgressPct}%` }}
+                />
+              </div>
+            </div>
+
+            {/* 7-Day Visit Ladder */}
+            <div className="grid grid-cols-7 gap-1.5 sm:gap-2 tabular-nums">
+              {g.sevenDayLadder.map((slot) => (
+                <div
+                  key={slot.day}
+                  className={`rounded-xl border p-2 text-center transition-colors ${
+                    slot.claimed
+                      ? 'border-emerald-700/70 bg-emerald-950/35 text-emerald-200'
+                      : slot.isCurrent
+                        ? 'border-amber-500 bg-amber-950/35 text-amber-200'
+                        : 'border-slate-800 bg-slate-950/60 text-slate-400'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold">
+                    {slot.isGrand ? 'День 7' : `Д${slot.day}`}
+                  </p>
+                  <p className="mt-1 text-xs font-bold">
+                    +{slot.xp}
+                  </p>
+                  <p className="text-[10px] opacity-80">
+                    {slot.claimed ? '✓ є' : slot.isCurrent ? 'сьогодні' : `+${slot.sparks} іск.`}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            {/* What has been completed overall */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 border-t border-slate-800 tabular-nums text-xs">
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <span className="text-slate-400">Виконано напрямів усього</span>
+                <p className="mt-0.5 text-sm font-bold text-slate-100">
+                  {g.allTimeCompletion.totalTrackCompletions} · ({g.allTimeCompletion.perfectDaysCount} повних днів)
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <span className="text-slate-400">Вправ зі слів (вірно)</span>
+                <p className="mt-0.5 text-sm font-bold text-slate-100">
+                  {g.allTimeCompletion.totalExercisesCorrect}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <span className="text-slate-400">Засвоєно слів і правил</span>
+                <p className="mt-0.5 text-sm font-bold text-slate-100">
+                  {g.allTimeCompletion.masteredWordsCount} слів · {g.allTimeCompletion.grammarCompletedCount} прав.
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <span className="text-slate-400">Виконані завдання</span>
+                <p className="mt-0.5 text-sm font-bold text-slate-100">
+                  {g.allTimeCompletion.totalTasksCompleted} справ · {g.allTimeCompletion.lessonsCompletedCount} уроків
+                </p>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* Personal Tasks by Day & Mandatory Deadlines */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -920,7 +1147,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 Мої завдання за днями та дедлайни
               </h2>
               <p className="text-xs text-slate-400">
-                Плануй будь-яку дату — кожне завдання має дедлайн і приходить у Telegram-нагадуваннях.
+                Плануй будь-яку дату — кожне завдання має дедлайн і відображається в щоденному плані.
               </p>
             </div>
           </div>
@@ -985,8 +1212,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
         {visibleTasks.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-400">
-            На вибрану дату завдань поки немає. Натисни «+ Додати завдання з дедлайном» або надішли боту команду{' '}
-            <code>/add {selectedDate} | Завдання | {selectedDate} 20:00</code>.
+            На вибрану дату завдань поки немає. Натисни «+ Додати завдання з дедлайном», щоб запланувати справу.
           </div>
         ) : (
           <ul className="divide-y divide-slate-800">

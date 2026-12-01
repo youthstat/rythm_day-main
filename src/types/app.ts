@@ -11,7 +11,6 @@ export interface AdaptiveSettings {
   highAccuracyNewLimit: number;
   midAccuracyNewLimit: number;
   pauseQueueThreshold: number;
-  telegramReminderTime: string;
 }
 
 export interface CustomSectionConfig {
@@ -22,6 +21,14 @@ export interface CustomSectionConfig {
   goalText: string;
   visible: boolean;
   isCustom?: boolean;
+}
+
+export interface ReminderSettings {
+  enabled: boolean;
+  browserNotifications: boolean;
+  studyTime: string;
+  taskLeadMinutes: number;
+  missedReviewAlert: boolean;
 }
 
 export interface UserProfile {
@@ -40,6 +47,7 @@ export interface UserProfile {
   customSectionsJson?: CustomSectionConfig[] | null;
   watchedFilmsJson?: string[] | null;
   grammarCompletedIdsJson?: string[] | null;
+  reminderSettingsJson?: ReminderSettings | null;
 }
 
 export interface DailyPlan {
@@ -112,6 +120,33 @@ export interface StoryIdeaItem {
   updatedAt?: string;
 }
 
+export interface ScreenwritingLogItem {
+  id: number;
+  date: string;
+  projectOrScene: string;
+  pagesWritten: number;
+  whatWorkedUk: string;
+  whatDidNotWorkUk: string;
+  proudOfUk: string;
+  ideasUk: string;
+  questionAnswersJson?: Record<string, string> | null;
+  createdAt?: string;
+}
+
+export interface TedRecommendationItem {
+  id: string;
+  kind: 'article' | 'talk';
+  title: string;
+  titleUk?: string;
+  summaryUk: string;
+  author: string;
+  url: string;
+  publishedAt?: string;
+  categoryLabel: string;
+  viewsCount?: number;
+  durationMin?: number;
+}
+
 export interface WordCategoryItem {
   id: number;
   name: string;
@@ -124,6 +159,13 @@ export interface SynonymItem {
   translationUk: string;
   frequencyLabel: string;
   nuanceUk: string;
+}
+
+export interface WordAttemptLog {
+  date: string;
+  exerciseType: string;
+  ok: boolean;
+  userAnswer?: string;
 }
 
 export interface WordItem {
@@ -151,6 +193,7 @@ export interface WordItem {
   status: string;
   correctDaysJson: string[] | null;
   recentErrorDatesJson?: string[] | null;
+  attemptHistoryJson?: WordAttemptLog[] | null;
   sentenceSuccessCount: number;
   createdAt: string;
   categories?: WordCategoryItem[];
@@ -264,6 +307,94 @@ export interface PhraseDrillItem {
   fromUserDictionary: boolean;
 }
 
+export interface GamificationBadge {
+  id: string;
+  titleUk: string;
+  descriptionUk: string;
+  iconKey: string;
+  earnedAt: string;
+}
+
+export interface GamificationRewardLogItem {
+  id: string;
+  date: string;
+  titleUk: string;
+  xp: number;
+  sparks: number;
+  kind: 'checkin' | 'completion' | 'milestone';
+}
+
+export interface GamificationState {
+  visitDates: string[];
+  claimedCheckInDates: string[];
+  xp: number;
+  sparks: number;
+  awardedEventKeys: string[];
+  rewardLog: GamificationRewardLogItem[];
+  unlockedBadges: GamificationBadge[];
+}
+
+export interface DashboardGamificationSummary {
+  xp: number;
+  sparks: number;
+  level: number;
+  levelTitleUk: string;
+  xpIntoLevel: number;
+  xpForNextLevel: number;
+  levelProgressPct: number;
+  currentVisitStreak: number;
+  bestVisitStreak: number;
+  totalVisitDays: number;
+  todayCheckedIn: boolean;
+  nextCheckInReward: {
+    dayInCycle: number;
+    xp: number;
+    sparks: number;
+    labelUk: string;
+  };
+  sevenDayLadder: Array<{
+    day: number;
+    xp: number;
+    sparks: number;
+    claimed: boolean;
+    isCurrent: boolean;
+    isGrand: boolean;
+  }>;
+  visitedLast14Days: Array<{
+    date: string;
+    visited: boolean;
+    completedTracks: number;
+    claimedGift: boolean;
+  }>;
+  todayCompletion: {
+    tracksDone: number;
+    tracksTotal: number;
+    tasksDoneToday: number;
+    tasksTotalToday: number;
+    exercisesDoneToday: number;
+    overallPercent: number;
+  };
+  allTimeCompletion: {
+    perfectDaysCount: number;
+    totalTrackCompletions: number;
+    totalTasksCompleted: number;
+    totalExercisesCorrect: number;
+    masteredWordsCount: number;
+    grammarCompletedCount: number;
+    lessonsCompletedCount: number;
+  };
+  unlockedBadges: GamificationBadge[];
+  allBadgesCatalog: Array<{
+    id: string;
+    titleUk: string;
+    descriptionUk: string;
+    iconKey: string;
+    unlocked: boolean;
+    earnedAt?: string;
+  }>;
+  recentRewards: GamificationRewardLogItem[];
+}
+
 export interface DashboardResponse {
   user: UserProfile;
   today: string;
@@ -294,6 +425,7 @@ export interface DashboardResponse {
   phrasesCount: number;
   latestTutorFeedback: TutorFeedbackItem | null;
   screenplayCount: number;
+  gamification: DashboardGamificationSummary;
 }
 
 export type GrammarCategory =
@@ -318,7 +450,7 @@ export interface GrammarRuleModule {
   id: string;
   orderNum: number;
   category: GrammarCategory;
-  level: 'A2–B2' | 'B2' | 'B2→C1';
+  level: 'A2–B2' | 'B2' | 'B2→C1' | 'C1–C2';
   titleUk: string;
   shortFormulaEn: string;
   ruleSummaryUk: string;

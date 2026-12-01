@@ -2,23 +2,36 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { apiFetch, speakEnglishWord } from '../lib/api.ts';
 import { APP_CONFIG } from '../config/appConfig.ts';
 import { WEEKLY_B2_C1_LESSONS } from '../data/curriculumData.ts';
+import { DETAILED_GRAMMAR_RULES } from '../data/grammarData.ts';
 import {
   buildWeeklyPlanFromFeedback,
   BUILTIN_LATEST_MD_FEEDBACK_URL,
 } from '../lib/weeklyFeedbackGenerator.ts';
 import {
   buildAntonymOptionsForWord,
+  buildClozeQuestion,
+  buildCollocationQuestion,
+  buildCommonMistakeQuestions,
+  buildErrorSpottingQuestions,
   buildSynonymOptionsForWord,
-  buildUsageNuanceQuestions,
+  checkTypedWordMatch,
+  extractWordTopicFilters,
+  getAllAntonymsForWord,
+  getAllSynonymsForWord,
+  getWordAttemptStats,
   getWordErrorPriorityScore,
   getWordPracticeCategories,
+  getWordPracticeCount,
+  sortWordsByFrequency,
   sortWordsByPriority,
+  type CommonMistakeCategory,
   type PracticeCategoryFilter,
   type PracticePoolFilter,
 } from '../lib/wordPracticeHelpers.ts';
 import type {
   DailyEnglishPack,
   DashboardResponse,
+  DeveloperProposalItem,
   LessonItem,
   PhraseDrillItem,
   QuestionDrillItem,
@@ -34,7 +47,6 @@ import {
   BookOpen,
   Brain,
   CheckCircle2,
-  Code2,
   Edit3,
   FileText,
   FileUp,
@@ -58,7 +70,6 @@ interface EnglishWorkspaceProps {
   initialTab?: EnglishTab;
   onBack: () => void;
   onRefresh: () => void;
-  onOpenDeveloperWindow?: () => void;
 }
 
 export type EnglishTab =
@@ -73,11 +84,26 @@ export type EnglishTab =
 
 type WordExerciseMode =
   | 'flipcards'
-  | 'fill_blank'
   | 'match_pairs'
+  | 'fill_blank'
   | 'synonyms'
   | 'antonyms'
-  | 'usage_nuance';
+  | 'collocations_build'
+  | 'spelling_audio'
+  | 'error_spot'
+  | 'common_mistakes_drill';
+
+interface SessionAttemptEntry {
+  id: string;
+  wordId: number;
+  en: string;
+  uk: string;
+  exerciseType: string;
+  ok: boolean;
+  userAnswer: string;
+  expectedAnswer: string;
+  timestamp: number;
+}
 
 interface DueCard {
   word: WordItem;
@@ -249,11 +275,11 @@ const READONLY_PRACTICE_SAMPLE: WordItem[] = [
   },
 ];
 
-const FALLBACK_DISTRACTORS = ['arbitrary', 'superficial', 'redundant', 'transient', 'tentative', 'pragmatic'];
-
 const POOL_FILTERS: Array<{ id: PracticePoolFilter; label: string }> = [
   { id: 'all', label: 'Усі слова' },
   { id: 'errors_priority', label: 'Погано знаю / Помилки (пріоритет)' },
+  { id: 'most_frequent', label: 'Найчастіші в щоденній мові' },
+  { id: 'least_frequent', label: 'Найрідкісніші' },
   { id: 'recently_added', label: 'Недавно додані' },
   { id: 'new_words', label: 'Лише нові' },
   { id: 'review_words', label: 'Повторення' },
@@ -277,7 +303,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   initialTab = 'daily',
   onBack,
   onRefresh,
-  onOpenDeveloperWindow,
 }) => {
   const [tab, setTab] = useState<EnglishTab>(initialTab);
   useEffect(() => {
@@ -302,16 +327,24 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [qPos, setQPos] = useState('');
   const [qStatus, setQStatus] = useState('нове');
   const [qSaving, setQSaving] = useState(false);
-  const [confirmDeleteWordId, setConfirmDeleteWordId] = useState<number | null>(null);
 
-  // Word Exercises (6 games + Pool filter + Category filter + Custom Count)
+  // Word Exercises (9 organized modes + Pool filter + Category/Topic filter + Swipe Cards + Repetition Feedback)
   const [poolFilter, setPoolFilter] = useState<PracticePoolFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<PracticeCategoryFilter>('all');
+  const [topicFilter, setTopicFilter] = useState<string>('all');
   const [practiceCount, setPracticeCount] = useState<number>(10); // 0 = All matching
   const [exMode, setExMode] = useState<WordExerciseMode>('flipcards');
   const [useDemoSample, setUseDemoSample] = useState(false);
   const [cardIndex, setCardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [swipeState, setSwipeState] = useState<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    dx: number;
+    dy: number;
+    exiting: 'left' | 'right' | null;
+  }>({ active: false, startX: 0, startY: 0, dx: 0, dy: 0, exiting: null });
   const [exIdx, setExIdx] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [exResult, setExResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -319,6 +352,19 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [matchSelectedEn, setMatchSelectedEn] = useState<number | null>(null);
   const [matchedIds, setMatchedIds] = useState<number[]>([]);
   const [matchErrorId, setMatchErrorId] = useState<number | null>(null);
+
+  // Typed exercises, dictation translation toggle & Common mistakes drill state
+  const [typedAnswer, setTypedAnswer] = useState('');
+  const [showSpellingHint, setShowSpellingHint] = useState(false);
+  const [showDictationTranslation, setShowDictationTranslation] = useState(false);
+  const [mistakeCatFilter, setMistakeCatFilter] = useState<CommonMistakeCategory>('Усі');
+  const [mistakeSavedNotice, setMistakeSavedNotice] = useState<string | null>(null);
+
+  // Repetition Feedback (Правильно vs Помилки during training)
+  const [sessionResults, setSessionResults] = useState<SessionAttemptEntry[]>([]);
+  const [showSessionBreakdown, setShowSessionBreakdown] = useState(false);
+  const [onlyMistakesWordIds, setOnlyMistakesWordIds] = useState<number[] | null>(null);
+  const [expandingCardId, setExpandingCardId] = useState<number | null>(null);
 
   // Translation: Passage UK->EN & Questions UK->EN
   const [transDirection, setTransDirection] = useState<'uk_to_en' | 'en_to_uk'>('uk_to_en');
@@ -373,16 +419,18 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [tutorError, setTutorError] = useState<string | null>(null);
   const [tutorSubmitNotice, setTutorSubmitNotice] = useState<string | null>(null);
   const [tutorHistory, setTutorHistory] = useState<TutorFeedbackItem[]>([]);
+  const [proposalsList, setProposalsList] = useState<DeveloperProposalItem[]>([]);
 
   const loadWorkspaceData = async () => {
     try {
-      const [pack, l, w, due, m, tf] = await Promise.all([
+      const [pack, l, w, due, m, tf, props] = await Promise.all([
         apiFetch<DailyEnglishPack>('/api/english/daily-pack').catch(() => null),
         apiFetch<LessonItem[]>('/api/lessons'),
         apiFetch<WordItem[]>('/api/words'),
         apiFetch<DueCard[]>('/api/cards/due'),
         apiFetch<MistakeItem[]>('/api/mistakes').catch(() => []),
         apiFetch<TutorFeedbackItem[]>('/api/tutor-feedback').catch(() => []),
+        apiFetch<DeveloperProposalItem[]>('/api/developer/proposals').catch(() => []),
       ]);
       if (pack) setDailyPack(pack);
       setLessonsList(l);
@@ -390,6 +438,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       setDueCards(due);
       setMistakesList(m);
       setTutorHistory(tf);
+      setProposalsList(props);
     } catch (err) {
       console.error(err);
     }
@@ -449,9 +498,27 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
   const handleDeleteWordInline = async (wordId: number) => {
     await apiFetch(`/api/words/${wordId}`, { method: 'DELETE' });
-    setConfirmDeleteWordId(null);
     await loadWorkspaceData();
     onRefresh();
+  };
+
+  const handleExpandFlashcard = async (wordId: number) => {
+    if (wordId <= 0) return;
+    setExpandingCardId(wordId);
+    try {
+      const res = await apiFetch<{ word: WordItem }>(`/api/words/${wordId}/expand`, {
+        method: 'POST',
+      });
+      if (res.word) {
+        setUserWords((prev) => prev.map((w) => (w.id === wordId ? res.word : w)));
+        await loadWorkspaceData();
+        onRefresh();
+      }
+    } catch {
+      // ignore offline expansion failures
+    } finally {
+      setExpandingCardId(null);
+    }
   };
 
   const handleManualAddWord = async (vocab: {
@@ -482,7 +549,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           ipa: vocab.ipa || enriched.ipa || '',
           partOfSpeech: vocab.partOfSpeech || enriched.partOfSpeech || '',
           ...enriched,
-          categories: (enriched.suggestedCategories as unknown[]) || [{ name: 'B2–C1', type: 'рівень' }],
+          categories: (enriched.suggestedCategories as unknown[]) || [{ name: 'Словник', type: 'контекст' }],
         }),
       });
       setManualAddMsg(`Додано до твого словника: «${vocab.en}» — ${vocab.uk}`);
@@ -517,27 +584,57 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     setExIdx(0);
     setSelectedOption(null);
     setExResult(null);
+    setTypedAnswer('');
+    setShowSpellingHint(false);
+    setShowDictationTranslation(false);
+    setMistakeSavedNotice(null);
     setMatchedIds([]);
     setMatchSelectedEn(null);
     setMatchRound(0);
     setIsFlipped(false);
+    setSwipeState({ active: false, startX: 0, startY: 0, dx: 0, dy: 0, exiting: null });
   };
 
-  // Filtered + Priority-sorted pool for the 6 exercises
-  const filteredSortedPool = useMemo(() => {
+  const logSessionEntry = (entry: Omit<SessionAttemptEntry, 'id' | 'timestamp'>) => {
+    setSessionResults((prev) => [
+      {
+        ...entry,
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: Date.now(),
+      },
+      ...prev.slice(0, 59),
+    ]);
+  };
+
+  const availableTopicFilters = useMemo(
+    () => extractWordTopicFilters(userWords),
+    [userWords]
+  );
+
+  // Step 1 of filtering: pool filter (strict — NEVER silently falls back to unrelated words!)
+  const baseAfterPoolFilter = useMemo(() => {
     if (useDemoSample && userWords.length === 0) return READONLY_PRACTICE_SAMPLE;
 
     let base = [...userWords];
+
+    if (onlyMistakesWordIds && onlyMistakesWordIds.length > 0) {
+      const idSet = new Set(onlyMistakesWordIds);
+      base = base.filter((w) => idSet.has(w.id));
+    }
 
     if (poolFilter === 'errors_priority') {
       const onlyErrors = base.filter(
         (w) =>
           w.status === 'не знаю' ||
-          w.needsReview ||
+          Boolean(w.needsReview) ||
           (w.recentErrorDatesJson?.length ?? 0) > 0 ||
           (w.card?.lapses ?? 0) > 0
       );
-      base = onlyErrors.length > 0 ? sortWordsByPriority(onlyErrors) : sortWordsByPriority(base);
+      base = sortWordsByPriority(onlyErrors);
+    } else if (poolFilter === 'most_frequent') {
+      base = sortWordsByFrequency(base, 'desc');
+    } else if (poolFilter === 'least_frequent') {
+      base = sortWordsByFrequency(base, 'asc');
     } else if (poolFilter === 'recently_added') {
       base = [...base].sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -545,17 +642,35 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     } else if (poolFilter === 'new_words') {
       base = sortWordsByPriority(base.filter((w) => w.status === 'нове'));
     } else if (poolFilter === 'review_words') {
-      base = sortWordsByPriority(base.filter((w) => w.status !== 'нове'));
+      const reviewWords = base.filter(
+        (w) =>
+          w.status !== 'нове' ||
+          (w.card?.reps ?? 0) > 0 ||
+          (w.attemptHistoryJson?.length ?? 0) > 0 ||
+          Boolean(w.needsReview)
+      );
+      base = sortWordsByPriority(reviewWords);
     } else {
       base = sortWordsByPriority(base);
     }
 
+    return base;
+  }, [userWords, poolFilter, useDemoSample, onlyMistakesWordIds]);
+
+  // Step 2 of filtering: POS / category + dictionary topic tag
+  const filteredSortedPool = useMemo(() => {
+    let base = baseAfterPoolFilter;
     if (categoryFilter !== 'all') {
       base = base.filter((w) => getWordPracticeCategories(w).includes(categoryFilter));
     }
-
+    if (topicFilter !== 'all') {
+      const tLower = topicFilter.toLowerCase();
+      base = base.filter((w) =>
+        (w.categories || []).some((c) => c.name.trim().toLowerCase() === tLower)
+      );
+    }
     return base;
-  }, [userWords, poolFilter, categoryFilter, useDemoSample]);
+  }, [baseAfterPoolFilter, categoryFilter, topicFilter]);
 
   const practiceWords = useMemo(() => {
     if (practiceCount <= 0 || practiceCount >= filteredSortedPool.length) {
@@ -585,6 +700,22 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
   const handleFlipRate = async (rating: 1 | 2 | 3 | 4) => {
     if (!currentFlipCard) return;
+    const isCorrect = rating >= 2;
+    const ratingLabels: Record<1 | 2 | 3 | 4, string> = {
+      1: 'Не знаю (свайп ✗)',
+      2: 'Важко',
+      3: 'Знаю (свайп ✓)',
+      4: 'Легко',
+    };
+    logSessionEntry({
+      wordId: currentFlipCard.word.id,
+      en: currentFlipCard.word.en,
+      uk: currentFlipCard.word.uk,
+      exerciseType: 'Картка (свайп)',
+      ok: isCorrect,
+      userAnswer: ratingLabels[rating],
+      expectedAnswer: currentFlipCard.word.uk,
+    });
     if (currentFlipCard.word.id > 0) {
       await apiFetch(`/api/cards/${currentFlipCard.word.id}/review`, {
         method: 'POST',
@@ -601,57 +732,85 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     }
   };
 
-  // Exercise 2: Fill in the blank (supports phrases properly)
+  const triggerSwipeCommit = (direction: 'left' | 'right') => {
+    if (!currentFlipCard || swipeState.exiting) return;
+    setSwipeState((prev) => ({
+      ...prev,
+      active: false,
+      dx: direction === 'left' ? -360 : 360,
+      dy: 12,
+      exiting: direction,
+    }));
+    window.setTimeout(() => {
+      setSwipeState({ active: false, startX: 0, startY: 0, dx: 0, dy: 0, exiting: null });
+      void handleFlipRate(direction === 'left' ? 1 : 3);
+    }, 180);
+  };
+
+  useEffect(() => {
+    if (tab !== 'words_practice' || exMode !== 'flipcards' || !currentFlipCard) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        triggerSwipeCommit('left');
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        triggerSwipeCommit('right');
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setIsFlipped((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, exMode, currentFlipCard, swipeState.exiting]);
+
+  // Exercise 3: C1 Cloze Context Test (NO upfront Ukrainian hint!)
   const blankQuestion = useMemo(() => {
     if (!currentDrillWord) return null;
-    const rawEx = currentDrillWord.examplesJson?.[0]?.en || '';
-    const escaped = currentDrillWord.en.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`\\b${escaped}\\b`, 'i');
-    const sentenceWithBlank =
-      rawEx && regex.test(rawEx)
-        ? rawEx.replace(regex, '_____')
-        : `У цьому контексті потрібне слово або вираз зі значенням «${currentDrillWord.uk}»: She decided to use "_____" to express this idea clearly.`;
-
-    const poolForDistractors = userWords.length > 0 ? userWords : practiceWords;
-    const distractors = poolForDistractors
-      .filter((w) => w.id !== currentDrillWord.id)
-      .map((w) => w.en)
-      .filter((en, i, arr) => arr.indexOf(en) === i)
-      .slice(0, 3);
-    while (distractors.length < 3) {
-      const candidate = FALLBACK_DISTRACTORS[distractors.length % FALLBACK_DISTRACTORS.length];
-      if (!distractors.includes(candidate) && candidate !== currentDrillWord.en) {
-        distractors.push(candidate);
-      }
-    }
-    const options = [currentDrillWord.en, ...distractors].sort((a, b) => a.localeCompare(b));
-    return { sentenceWithBlank, correct: currentDrillWord.en, options };
-  }, [currentDrillWord, userWords, practiceWords]);
-
-  // Exercise 4: Synonyms (ALWAYS 4 choices via wordPracticeHelpers)
-  const synonymQuestion = useMemo(() => {
-    if (!currentDrillWord) return null;
-    const built = buildSynonymOptionsForWord(
-      currentDrillWord,
-      userWords.length > 0 ? userWords : practiceWords
-    );
-    return {
-      correct: built.correct,
-      options: built.options,
-      nuance: currentDrillWord.synonyms?.[0]?.nuanceUk || '',
-    };
-  }, [currentDrillWord, userWords, practiceWords]);
-
-  // Exercise 5: Antonyms (ALWAYS 4 choices via wordPracticeHelpers)
-  const antonymQuestion = useMemo(() => {
-    if (!currentDrillWord) return null;
-    return buildAntonymOptionsForWord(
+    return buildClozeQuestion(
       currentDrillWord,
       userWords.length > 0 ? userWords : practiceWords
     );
   }, [currentDrillWord, userWords, practiceWords]);
 
-  // Exercise 3: Match Pairs (NO 6-word cap — full practiceWords paginated in boards of up to 10)
+  // Exercise 4: Real Synonyms ONLY (filtered to words that have real thesaurus/dictionary synonyms)
+  const synonymDeck = useMemo(() => {
+    const refPool = userWords.length > 0 ? userWords : practiceWords;
+    return practiceWords
+      .map((w) => {
+        const q = buildSynonymOptionsForWord(w, refPool);
+        return q ? { word: w, q } : null;
+      })
+      .filter((x): x is { word: WordItem; q: NonNullable<ReturnType<typeof buildSynonymOptionsForWord>> } => Boolean(x));
+  }, [practiceWords, userWords]);
+  const currentSynonymEntry = synonymDeck[exIdx % Math.max(1, synonymDeck.length)] || null;
+
+  // Exercise 5: Real Antonyms ONLY (filtered to words that have real thesaurus/dictionary antonyms)
+  const antonymDeck = useMemo(() => {
+    const refPool = userWords.length > 0 ? userWords : practiceWords;
+    return practiceWords
+      .map((w) => {
+        const q = buildAntonymOptionsForWord(w, refPool);
+        return q ? { word: w, q } : null;
+      })
+      .filter((x): x is { word: WordItem; q: NonNullable<ReturnType<typeof buildAntonymOptionsForWord>> } => Boolean(x));
+  }, [practiceWords, userWords]);
+  const currentAntonymEntry = antonymDeck[exIdx % Math.max(1, antonymDeck.length)] || null;
+
+  // Exercise 6: Collocations & Prepositional Precision C1 (NO upfront Ukrainian!)
+  const collocationQuestion = useMemo(() => {
+    if (!currentDrillWord) return null;
+    return buildCollocationQuestion(
+      currentDrillWord,
+      userWords.length > 0 ? userWords : practiceWords
+    );
+  }, [currentDrillWord, userWords, practiceWords]);
+
+  // Exercise 2: Match Pairs (matched pairs disappear from both columns!)
   const totalMatchRounds = Math.max(1, Math.ceil(practiceWords.length / MATCH_PAGE_SIZE));
   const safeMatchRound = matchRound % totalMatchRounds;
   const matchBatch = useMemo(() => {
@@ -664,29 +823,64 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     [matchBatch]
   );
 
-  // Exercise 6: Usage Nuance & Confused Words
-  const latestFeedback = dailyPack?.latestTutorFeedback || tutorHistory[0] || null;
-  const usageQuestions = useMemo(
-    () =>
-      buildUsageNuanceQuestions(
-        practiceWords,
-        userWords.length > 0 ? userWords : practiceWords,
-        latestFeedback
-      ),
-    [practiceWords, userWords, latestFeedback]
+  const remainingEnMatch = useMemo(
+    () => matchBatch.filter((w) => !matchedIds.includes(w.id)),
+    [matchBatch, matchedIds]
   );
-  const currentUsageQ = usageQuestions[exIdx % Math.max(1, usageQuestions.length)] || null;
+  const remainingUkMatch = useMemo(
+    () => shuffledUkBatch.filter((w) => !matchedIds.includes(w.id)),
+    [shuffledUkBatch, matchedIds]
+  );
+
+  // Exercise 8: Error Spotting & Natural C1 Correction (NO upfront spoilers!)
+  const latestFeedback = dailyPack?.latestTutorFeedback || tutorHistory[0] || null;
+  const errorSpotQuestions = useMemo(
+    () => buildErrorSpottingQuestions(latestFeedback, mistakesList, userWords),
+    [latestFeedback, mistakesList, userWords]
+  );
+  const currentErrorSpotQ = errorSpotQuestions[exIdx % Math.max(1, errorSpotQuestions.length)] || null;
+
+  // Exercise 9: Common Mistakes & High-Frequency Traps (36+, zero spoilers upfront!)
+  const allCommonMistakes = useMemo(
+    () => buildCommonMistakeQuestions(latestFeedback, mistakesList, userWords),
+    [latestFeedback, mistakesList, userWords]
+  );
+  const filteredCommonMistakes = useMemo(() => {
+    if (mistakeCatFilter === 'Усі') return allCommonMistakes;
+    return allCommonMistakes.filter((q) => q.category === mistakeCatFilter);
+  }, [allCommonMistakes, mistakeCatFilter]);
+  const currentCommonMistakeQ =
+    filteredCommonMistakes[exIdx % Math.max(1, filteredCommonMistakes.length)] || null;
 
   const handleOptionAnswer = async (
     picked: string,
     correct: string,
-    type: 'fill_blank' | 'synonym' | 'antonym' | 'usage_nuance',
+    type: 'fill_blank' | 'synonym' | 'antonym' | 'collocations_build' | 'error_spot' | 'common_mistakes_drill',
     targetWordId?: number,
-    customExplanation?: string
+    customExplanation?: string,
+    wordLabel?: { en: string; uk: string }
   ) => {
+    if (exResult) return;
     const wordIdToLog = targetWordId ?? currentDrillWord?.id ?? 0;
     setSelectedOption(picked);
-    const ok = picked.toLowerCase() === correct.toLowerCase();
+    const ok = picked.trim().toLowerCase() === correct.trim().toLowerCase();
+    const exerciseLabels: Record<typeof type, string> = {
+      fill_blank: 'Контекстний тест',
+      synonym: 'Синонім',
+      antonym: 'Антонім',
+      collocations_build: 'Колокації й прийменники',
+      error_spot: 'Знайди й виправ помилку',
+      common_mistakes_drill: 'Типові пастки',
+    };
+    logSessionEntry({
+      wordId: wordIdToLog,
+      en: wordLabel?.en || currentDrillWord?.en || correct,
+      uk: wordLabel?.uk || currentDrillWord?.uk || '',
+      exerciseType: exerciseLabels[type],
+      ok,
+      userAnswer: picked,
+      expectedAnswer: correct,
+    });
     setExResult({
       ok,
       msg: ok
@@ -702,16 +896,84 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           userAnswer: picked,
           isCorrect: ok,
         }),
-      }).catch(() => {});
+      })
+        .then(() => onRefresh())
+        .catch(() => {});
     }
+  };
+
+  const handleTypedSubmit = async (mode: 'spelling_audio') => {
+    if (!currentDrillWord || !typedAnswer.trim() || exResult) return;
+    const expected = currentDrillWord.en;
+    const check = checkTypedWordMatch(typedAnswer, expected);
+    const label = 'Диктант і правопис';
+    logSessionEntry({
+      wordId: currentDrillWord.id,
+      en: currentDrillWord.en,
+      uk: currentDrillWord.uk,
+      exerciseType: label,
+      ok: check.ok,
+      userAnswer: typedAnswer.trim(),
+      expectedAnswer: check.normalizedExpected,
+    });
+    setExResult({
+      ok: check.ok,
+      msg: check.ok
+        ? `Бездоганно! «${check.normalizedExpected}» — ${currentDrillWord.uk}.`
+        : `Твій варіант: «${typedAnswer.trim()}» · Правильно: «${check.normalizedExpected}» (${currentDrillWord.uk}).`,
+    });
+    if (currentDrillWord.id > 0) {
+      await apiFetch('/api/exercises/attempt', {
+        method: 'POST',
+        body: JSON.stringify({
+          wordId: currentDrillWord.id,
+          exerciseType: mode,
+          userAnswer: typedAnswer.trim(),
+          isCorrect: check.ok,
+        }),
+      })
+        .then(() => onRefresh())
+        .catch(() => {});
+    }
+  };
+
+  const handleSaveCommonMistakeToLog = async (q: {
+    sentenceWithGapEn: string;
+    wrongSampleEn: string;
+    correctOption: string;
+    explanationUk: string;
+    ruleUk: string;
+  }) => {
+    await apiFetch('/api/mistakes', {
+      method: 'POST',
+      body: JSON.stringify({
+        originalText: q.sentenceWithGapEn,
+        userFragment: q.wrongSampleEn,
+        correction: q.correctOption,
+        explanationUk: q.explanationUk,
+        ruleUk: q.ruleUk,
+      }),
+    });
+    setMistakeSavedNotice('Збережено у вкладку «Помилки» ✓');
+    await loadWorkspaceData();
   };
 
   const handleMatchUkTap = async (ukWord: WordItem) => {
     if (matchSelectedEn === null) return;
+    const enWord = matchBatch.find((w) => w.id === matchSelectedEn);
     if (matchSelectedEn === ukWord.id) {
       setMatchedIds((prev) => [...prev, ukWord.id]);
       setMatchSelectedEn(null);
       setMatchErrorId(null);
+      logSessionEntry({
+        wordId: ukWord.id,
+        en: ukWord.en,
+        uk: ukWord.uk,
+        exerciseType: 'Відповідник',
+        ok: true,
+        userAnswer: ukWord.uk,
+        expectedAnswer: ukWord.uk,
+      });
       if (ukWord.id > 0) {
         await apiFetch('/api/exercises/attempt', {
           method: 'POST',
@@ -721,10 +983,23 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             userAnswer: ukWord.uk,
             isCorrect: true,
           }),
-        }).catch(() => {});
+        })
+          .then(() => onRefresh())
+          .catch(() => {});
       }
     } else {
       setMatchErrorId(ukWord.id);
+      if (enWord) {
+        logSessionEntry({
+          wordId: enWord.id,
+          en: enWord.en,
+          uk: enWord.uk,
+          exerciseType: 'Відповідник',
+          ok: false,
+          userAnswer: ukWord.uk,
+          expectedAnswer: enWord.uk,
+        });
+      }
       if (matchSelectedEn > 0) {
         await apiFetch('/api/exercises/attempt', {
           method: 'POST',
@@ -734,7 +1009,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             userAnswer: ukWord.uk,
             isCorrect: false,
           }),
-        }).catch(() => {});
+        })
+          .then(() => onRefresh())
+          .catch(() => {});
       }
       setTimeout(() => setMatchErrorId(null), 700);
     }
@@ -876,7 +1153,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   };
 
   // Tutor Feedback File Upload + Submission
-  const submitTutorFeedbackText = async (rawText: string) => {
+  const submitTutorFeedbackText = async (rawText: string, fileName?: string) => {
     if (!rawText.trim()) return;
     setTutorAnalyzing(true);
     setTutorError(null);
@@ -886,19 +1163,31 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
         foundCount?: number;
         processedCount?: number;
         skippedPreviousCount?: number;
+        newProposalsCount?: number;
+        allDuplicates?: boolean;
         addedWords?: Array<{ en: string }>;
       }>('/api/tutor-feedback', {
         method: 'POST',
-        body: JSON.stringify({ rawText: rawText.trim() }),
+        body: JSON.stringify({
+          rawText: rawText.trim(),
+          fileName: fileName || uploadedFileName || undefined,
+        }),
       });
-      const found = res.foundCount ?? res.addedWords?.length ?? 0;
-      const processed = res.processedCount ?? res.addedWords?.length ?? 0;
-      const skipped = res.skippedPreviousCount ?? 0;
-      setTutorSubmitNotice(
-        `Знайдено у фідбеку: ${found} · Опрацьовано (з нового фідбеку, без повтору попередніх): ${processed}${
-          skipped > 0 ? ` · Пропущено вже відомих: ${skipped}` : ''
-        }.`
-      );
+      if (res.allDuplicates) {
+        setTutorSubmitNotice(
+          'Усі слова, правила та пропозиції з цього файлу вже є в базі — дублікати проігноровано.'
+        );
+      } else {
+        const found = res.foundCount ?? res.addedWords?.length ?? 0;
+        const processed = res.processedCount ?? res.addedWords?.length ?? 0;
+        const skipped = res.skippedPreviousCount ?? 0;
+        const newProps = res.newProposalsCount ?? 0;
+        setTutorSubmitNotice(
+          `Знайдено у файлі: ${found} · Додано нових слів: ${processed}${
+            skipped > 0 ? ` · Пропущено повторів: ${skipped}` : ''
+          }${newProps > 0 ? ` · Нових ідей/правил для створення: ${newProps}` : ''}.`
+        );
+      }
       setTutorInput('');
       setUploadedFileName(null);
       await loadWorkspaceData();
@@ -912,7 +1201,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
   const handleSubmitTutorFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
-    await submitTutorFeedbackText(tutorInput);
+    await submitTutorFeedbackText(tutorInput, uploadedFileName || undefined);
   };
 
   const handleTutorFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -934,7 +1223,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
-      await submitTutorFeedbackText(text);
+      await submitTutorFeedbackText(text, file.name);
     } finally {
       e.target.value = '';
     }
@@ -946,11 +1235,24 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       const r = await fetch(BUILTIN_LATEST_MD_FEEDBACK_URL);
       if (r.ok) {
         const mdText = await r.text();
-        await submitTutorFeedbackText(mdText);
+        await submitTutorFeedbackText(mdText, 'English_feedback_grades_debate_Nov_30.md');
       }
     } finally {
       setImportingBuiltinMd(false);
     }
+  };
+
+  const handleToggleProposal = async (p: DeveloperProposalItem) => {
+    await apiFetch(`/api/developer/proposals/${p.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: p.status === 'done' ? 'pending' : 'done' }),
+    });
+    await loadWorkspaceData();
+  };
+
+  const handleDeleteProposal = async (id: number) => {
+    await apiFetch(`/api/developer/proposals/${id}`, { method: 'DELETE' });
+    await loadWorkspaceData();
   };
 
   const handleDeleteTutorFeedback = async (id: number) => {
@@ -981,7 +1283,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           </button>
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-slate-50">
-              Англійська · Рівень {APP_CONFIG.targetLevelLabel}
+              Англійська
             </h1>
             <p className="text-xs text-slate-400">
               Нові слова та повторення · Англійська IPA-транскрипція · Текст і питання · Фрази · Фідбек репетитора
@@ -990,15 +1292,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onOpenDeveloperWindow && (
-            <button
-              onClick={onOpenDeveloperWindow}
-              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-            >
-              <Code2 className="h-4 w-4 text-emerald-400" />
-              Вікно розробника
-            </button>
-          )}
           <button
             onClick={() => setShowTaskModal(true)}
             className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600 whitespace-nowrap shrink-0"
@@ -1020,8 +1313,8 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       <div className="flex flex-wrap gap-1.5 rounded-2xl bg-slate-900 border border-slate-800 p-1.5">
         {[
           { id: 'daily', label: `Слова дня (${newWordsList.length}+${reviewWordsList.length})` },
-          { id: 'grammar', label: 'Граматика і лайфхаки (22)' },
-          { id: 'words_practice', label: `6 ігор (${userWords.length})` },
+          { id: 'grammar', label: `Граматика і лайфхаки (${DETAILED_GRAMMAR_RULES.length})` },
+          { id: 'words_practice', label: `9 вправ (${userWords.length})` },
           { id: 'translation', label: 'Текст і питання (UK→EN)' },
           { id: 'phrases', label: 'Фрази й вирази' },
           { id: 'tutor_feedback', label: `Фідбек репетитора (${tutorHistory.length})` },
@@ -1033,7 +1326,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             onClick={() => setTab(t.id as EnglishTab)}
             className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
               tab === t.id
-                ? 'bg-slate-800 text-slate-100 shadow-sm'
+                ? 'bg-slate-800 text-slate-100'
                 : 'text-slate-400 hover:text-slate-100'
             }`}
           >
@@ -1055,7 +1348,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           completedRuleIds={dashboard.user.grammarCompletedIdsJson || []}
           tutorHistory={tutorHistory}
           onRefresh={onRefresh}
-          onOpenDeveloperWindow={() => onOpenDeveloperWindow?.()}
         />
       )}
 
@@ -1105,7 +1397,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 Крок 1 · Нові слова й вирази
               </p>
               <p className="mt-1 text-base font-bold text-slate-100">
-                Вчити {newWordsList.length} нових у 6 іграх
+                Вчити {newWordsList.length} нових у 9 вправах
               </p>
             </button>
             <button
@@ -1164,6 +1456,15 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                             </p>
                           )}
                           <p className="mt-1 text-sm text-slate-300 leading-snug break-words">{w.uk}</p>
+                          <p className="mt-1 text-[11px] text-slate-400 tabular-nums">
+                            {(() => {
+                              const reps = getWordPracticeCount(w);
+                              return reps === 0
+                                ? '0 повторень · у пріоритеті'
+                                : `Повторень: ${reps}×`;
+                            })()}
+                            {w.frequencyLabel ? ` · ${w.frequencyLabel}` : ''}
+                          </p>
                           {w.examplesJson?.[0]?.en && (
                             <p className="mt-1 text-xs text-slate-400 italic">
                               {w.examplesJson[0].en}
@@ -1189,9 +1490,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                             <Edit3 className="h-4 w-4" />
                           </button>
                           <button
-                            onClick={() =>
-                              setConfirmDeleteWordId(confirmDeleteWordId === w.id ? null : w.id)
-                            }
+                            onClick={() => handleDeleteWordInline(w.id)}
                             className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-950/50"
                             aria-label={`Видалити ${w.en}`}
                           >
@@ -1199,25 +1498,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           </button>
                         </div>
                       </div>
-                      {confirmDeleteWordId === w.id && (
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-900/70 bg-rose-950/40 px-3 py-1.5 text-xs">
-                          <span className="text-rose-200">Видалити «{w.en}»?</span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() => handleDeleteWordInline(w.id)}
-                              className="rounded bg-rose-700 px-2.5 py-1 font-semibold text-white"
-                            >
-                              Так
-                            </button>
-                            <button
-                              onClick={() => setConfirmDeleteWordId(null)}
-                              className="rounded border border-slate-700 px-2 py-1 text-slate-300"
-                            >
-                              Ні
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </li>
                   ))}
                 </ul>
@@ -1251,8 +1531,23 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                             </p>
                           )}
                           <p className="mt-1 text-sm text-slate-300 leading-snug break-words">{w.uk}</p>
-                          <p className="mt-0.5 text-[11px] text-slate-400">
-                            Стан: {w.status}
+                          <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                            {w.frequencyLabel} · стан: {w.status}
+                            {(() => {
+                              const reps = getWordPracticeCount(w);
+                              const st = getWordAttemptStats(w);
+                              return (
+                                <>
+                                  {' · '}
+                                  <span className={reps === 0 ? 'text-amber-300' : 'text-slate-300'}>
+                                    {reps === 0 ? '0 повторень' : `Повторень: ${reps}×`}
+                                  </span>
+                                  {st.correctCount + st.wrongCount > 0
+                                    ? ` (✓${st.correctCount} ✗${st.wrongCount})`
+                                    : ''}
+                                </>
+                              );
+                            })()}
                             {getWordErrorPriorityScore(w) >= 40 ? ' · пріоритет на повторення' : ''}
                           </p>
                         </div>
@@ -1272,9 +1567,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                             <Edit3 className="h-4 w-4" />
                           </button>
                           <button
-                            onClick={() =>
-                              setConfirmDeleteWordId(confirmDeleteWordId === w.id ? null : w.id)
-                            }
+                            onClick={() => handleDeleteWordInline(w.id)}
                             className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-950/50"
                             aria-label={`Видалити ${w.en}`}
                           >
@@ -1282,25 +1575,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           </button>
                         </div>
                       </div>
-                      {confirmDeleteWordId === w.id && (
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-900/70 bg-rose-950/40 px-3 py-1.5 text-xs">
-                          <span className="text-rose-200">Видалити «{w.en}»?</span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() => handleDeleteWordInline(w.id)}
-                              className="rounded bg-rose-700 px-2.5 py-1 font-semibold text-white"
-                            >
-                              Так
-                            </button>
-                            <button
-                              onClick={() => setConfirmDeleteWordId(null)}
-                              className="rounded border border-slate-700 px-2 py-1 text-slate-300"
-                            >
-                              Ні
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </li>
                   ))}
                 </ul>
@@ -1317,7 +1591,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     Правила й дрили за фідбеком репетитора ({latestFeedback.rulesJson.length})
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Автоматично враховуються у генерації текстів, питань та грі «Ситуації та спірні слова».
+                    Автоматично враховуються у генерації текстів, питань та тренажері «Типові помилки».
                   </p>
                 </div>
                 <button
@@ -1386,13 +1660,13 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               </span>
             </div>
 
-            {/* Row 2: Category Filters */}
+            {/* Row 2: POS & Frequency Category Filters (live intersection counts with Pool Filter!) */}
             <div className="flex flex-wrap items-center gap-1.5">
               {CATEGORY_FILTERS.map((cf) => {
                 const count =
                   cf.id === 'all'
-                    ? userWords.length
-                    : userWords.filter((w) => getWordPracticeCategories(w).includes(cf.id)).length;
+                    ? baseAfterPoolFilter.length
+                    : baseAfterPoolFilter.filter((w) => getWordPracticeCategories(w).includes(cf.id)).length;
                 return (
                   <button
                     key={cf.id}
@@ -1412,11 +1686,57 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               })}
             </div>
 
+            {/* Row 2b: Dictionary Topic / Section Filters */}
+            {availableTopicFilters.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                  Тема зі словника:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTopicFilter('all');
+                    resetPracticeProgress();
+                  }}
+                  className={`min-h-[30px] rounded-lg px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    topicFilter === 'all'
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-slate-950/60 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  Усі теми
+                </button>
+                {availableTopicFilters.slice(0, 12).map((tf) => {
+                  const tfLower = tf.name.toLowerCase();
+                  const countInPool = baseAfterPoolFilter.filter((w) =>
+                    (w.categories || []).some((c) => c.name.trim().toLowerCase() === tfLower)
+                  ).length;
+                  return (
+                    <button
+                      key={tf.name}
+                      type="button"
+                      onClick={() => {
+                        setTopicFilter(tf.name);
+                        resetPracticeProgress();
+                      }}
+                      className={`min-h-[30px] rounded-lg px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap tabular-nums ${
+                        topicFilter.toLowerCase() === tfLower
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-950/60 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {tf.name} ({countInPool})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Row 3: Word Count Selector */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium text-slate-400">
-                  Скільки слів взяти на тренування (пріоритет — слова з помилками):
+                  Скільки слів взяти на тренування (пріоритет — з помилками та 0 повторень):
                 </span>
                 {[5, 10, 15, 20].map((cnt) => (
                   <button
@@ -1467,57 +1787,225 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Sub-mode switcher for 6 exercises */}
-          <div className="flex flex-wrap gap-1.5 rounded-2xl border border-slate-800 bg-slate-900 p-2">
-            {[
-              { id: 'flipcards', label: '1. Картки' },
-              { id: 'fill_blank', label: '2. Вставити в речення' },
-              { id: 'match_pairs', label: `3. Знайти відповідник (${practiceWords.length})` },
-              { id: 'synonyms', label: '4. Синоніми' },
-              { id: 'antonyms', label: '5. Антоніми' },
-              { id: 'usage_nuance', label: '6. Ситуації та спірні слова' },
-            ].map((m) => (
+          {/* Focus on Mistakes Banner if filtered to mistake words */}
+          {onlyMistakesWordIds && onlyMistakesWordIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-900/70 bg-rose-950/30 px-4 py-3 text-xs">
+              <span className="font-semibold text-rose-200 tabular-nums">
+                Режим роботи над помилками: вибрано {onlyMistakesWordIds.length} проблемних слів із твоєї сесії.
+              </span>
               <button
-                key={m.id}
+                type="button"
                 onClick={() => {
-                  setExMode(m.id as WordExerciseMode);
-                  setSelectedOption(null);
-                  setExResult(null);
-                  setIsFlipped(false);
+                  setOnlyMistakesWordIds(null);
+                  resetPracticeProgress();
                 }}
-                className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  exMode === m.id
-                    ? 'bg-emerald-700 text-white'
-                    : 'text-slate-300 hover:bg-slate-800'
-                }`}
+                className="min-h-[32px] rounded-lg border border-rose-700/70 px-3 font-semibold text-rose-200 hover:bg-rose-950/60"
               >
-                {m.label}
+                Показати всі слова
               </button>
+            </div>
+          )}
+
+          {/* Organized Exercise Group Switcher (9 exercises across 3 functional groups) */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-3.5 space-y-2.5">
+            {(
+              [
+                {
+                  group: 'Памʼять, свайп і пара',
+                  items: [
+                    { id: 'flipcards', label: '1. Картки (Свайп ← / →)' },
+                    { id: 'match_pairs', label: `2. Відповідник · зникають (${practiceWords.length})` },
+                  ],
+                },
+                {
+                  group: 'Контекст, синоніми й колокації',
+                  items: [
+                    { id: 'fill_blank', label: '3. Контекстний тест' },
+                    { id: 'synonyms', label: `4. Синоніми (${synonymDeck.length})` },
+                    { id: 'antonyms', label: `5. Антоніми (${antonymDeck.length})` },
+                    { id: 'collocations_build', label: '6. Колокації й прийменники' },
+                  ],
+                },
+                {
+                  group: 'Диктант, виправлення й пастки',
+                  items: [
+                    { id: 'spelling_audio', label: '7. Аудіо-диктант і правопис' },
+                    { id: 'error_spot', label: `8. Знайди й виправ помилку (${errorSpotQuestions.length})` },
+                    { id: 'common_mistakes_drill', label: `9. Типові пастки (${allCommonMistakes.length})` },
+                  ],
+                },
+              ] as Array<{ group: string; items: Array<{ id: WordExerciseMode; label: string }> }>
+            ).map((grp) => (
+              <div key={grp.group} className="flex flex-wrap items-center gap-1.5">
+                <span className="min-w-[205px] text-[11px] font-semibold uppercase tracking-wider text-slate-400 pr-2">
+                  {grp.group}
+                </span>
+                {grp.items.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setExMode(m.id);
+                      setSelectedOption(null);
+                      setExResult(null);
+                      setTypedAnswer('');
+                      setShowSpellingHint(false);
+                      setShowDictationTranslation(false);
+                      setMistakeSavedNotice(null);
+                      setIsFlipped(false);
+                    }}
+                    className={`min-h-[36px] rounded-xl px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      exMode === m.id
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-slate-950/60 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
 
-          {practiceWords.length === 0 ? (
+          {/* Repetition Feedback Log: Правильно vs Помилки */}
+          {sessionResults.length > 0 && (
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+                  <span className="font-semibold text-slate-200">
+                    Журнал повторення ({sessionResults.length})
+                  </span>
+                  <span className="font-semibold text-emerald-400">
+                    ✓ Правильно: {sessionResults.filter((r) => r.ok).length}
+                  </span>
+                  <span className="font-semibold text-rose-400">
+                    ✗ Помилки: {sessionResults.filter((r) => !r.ok).length}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {sessionResults.some((r) => !r.ok && r.wordId > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const errIds = Array.from(
+                          new Set(
+                            sessionResults
+                              .filter((r) => !r.ok && r.wordId > 0)
+                              .map((r) => r.wordId)
+                          )
+                        );
+                        setOnlyMistakesWordIds(errIds);
+                        resetPracticeProgress();
+                      }}
+                      className="min-h-[34px] rounded-lg bg-rose-700/80 px-3 text-xs font-semibold text-white hover:bg-rose-600 whitespace-nowrap"
+                    >
+                      Повторити лише помилки
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowSessionBreakdown((v) => !v)}
+                    className="min-h-[34px] rounded-lg border border-slate-700 px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    {showSessionBreakdown ? 'Згорнути деталі' : 'Що правильно / що ні'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSessionResults([])}
+                    className="min-h-[34px] rounded-lg px-2 text-xs text-slate-400 hover:text-slate-200"
+                  >
+                    Очистити
+                  </button>
+                </div>
+              </div>
+
+              {showSessionBreakdown && (
+                <ul className="divide-y divide-slate-800 max-h-60 overflow-y-auto border-t border-slate-800 pt-2">
+                  {sessionResults.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span
+                          className={`font-bold mr-2 ${
+                            entry.ok ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {entry.ok ? '✓' : '✗'}
+                        </span>
+                        <span className="font-semibold text-slate-100">{entry.en}</span>
+                        {entry.uk && (
+                          <span className="text-slate-400"> ({entry.uk})</span>
+                        )}
+                        <span className="text-slate-500"> · {entry.exerciseType}</span>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        {entry.ok ? (
+                          <span className="text-emerald-300">{entry.userAnswer}</span>
+                        ) : (
+                          <span className="text-rose-300">
+                            твоя відповідь: «{entry.userAnswer}» → правильно: «{entry.expectedAnswer}»
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {practiceWords.length === 0 && exMode !== 'common_mistakes_drill' && exMode !== 'error_spot' ? (
             <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center space-y-4">
               <Layers className="h-8 w-8 mx-auto text-emerald-400" />
               <div className="space-y-1">
                 <h3 className="text-base font-bold text-slate-100">
                   {userWords.length === 0
                     ? 'Твій особистий словник поки порожній'
-                    : 'У вибраній категорії чи фільтрі поки немає слів'}
+                    : 'У цьому поєднанні фільтрів слів поки немає'}
                 </h3>
                 <p className="text-sm text-slate-400 max-w-lg mx-auto">
                   {userWords.length === 0
-                    ? 'Додай слова у «Словнику», через Telegram-бота або завантаж файл фідбеку від репетитора. Поки що можеш протестувати всі 6 ігор на демо-наборі.'
-                    : 'Спробуй вибрати «Усі категорії» або «Усі слова» вище.'}
+                    ? 'Додай слова у «Словнику» або завантаж .md / .txt файл фідбеку від репетитора. Поки що можеш протестувати вправи на демо-наборі або відкрити вправу «8. Знайди й виправ помилку» / «9. Типові пастки».'
+                    : 'У вибраній комбінації (наприклад, «Повторення» або «Погано знаю» + конкретна категорія чи тема) зараз 0 слів.'}
                 </p>
               </div>
-              {userWords.length === 0 && (
+              {userWords.length === 0 ? (
                 <button
                   onClick={() => setUseDemoSample(true)}
                   className="min-h-[44px] rounded-xl bg-slate-100 px-5 text-xs font-semibold text-slate-900"
                 >
-                  Спробувати 6 вправ на демо-прикладі
+                  Спробувати 9 вправ на демо-прикладі
                 </button>
+              ) : (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {poolFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPoolFilter('all');
+                        resetPracticeProgress();
+                      }}
+                      className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+                    >
+                      Показати всі слова цієї категорії
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPoolFilter('all');
+                      setCategoryFilter('all');
+                      setTopicFilter('all');
+                      setOnlyMistakesWordIds(null);
+                      resetPracticeProgress();
+                    }}
+                    className="min-h-[40px] rounded-xl border border-slate-700 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                  >
+                    Скинути всі фільтри
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -1531,136 +2019,241 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* EXERCISE 1: 3D FLIPPING CARDS (IPA ONLY) */}
+              {/* EXERCISE 1: TINDER-STYLE SWIPE FLASHCARDS (← НЕ ЗНАЮ / ЗНАЮ → + FLIP) */}
               {exMode === 'flipcards' && currentFlipCard && (
                 <div className="mx-auto max-w-xl space-y-4">
-                  <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
                     <span>
                       Картка {(cardIndex % flipDeck.length) + 1} з {flipDeck.length}
+                      {(() => {
+                        const reps = getWordPracticeCount(currentFlipCard.word);
+                        const st = getWordAttemptStats(currentFlipCard.word);
+                        return (
+                          <>
+                            {' · '}
+                            <span className={reps === 0 ? 'text-amber-300 font-semibold' : 'text-slate-200'}>
+                              {reps === 0 ? '0 повторень (нове)' : `Повторень: ${reps}×`}
+                            </span>
+                            {st.correctCount + st.wrongCount > 0
+                              ? ` (✓${st.correctCount} ✗${st.wrongCount})`
+                              : ''}
+                          </>
+                        );
+                      })()}
                     </span>
-                    <button
-                      onClick={() =>
-                        speakEnglishWord(
-                          currentFlipCard.word.en,
-                          dashboard.user.accent,
-                          currentFlipCard.word.audioUrl
-                        )
+                    <div className="flex items-center gap-3">
+                      {currentFlipCard.word.id > 0 && (
+                        <button
+                          type="button"
+                          disabled={expandingCardId === currentFlipCard.word.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleExpandFlashcard(currentFlipCard.word.id);
+                          }}
+                          className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-semibold disabled:opacity-50"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          {expandingCardId === currentFlipCard.word.id ? 'Розширюю...' : 'Розширити картку'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          speakEnglishWord(
+                            currentFlipCard.word.en,
+                            dashboard.user.accent,
+                            currentFlipCard.word.audioUrl
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-400"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                        Озвучити
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flip-perspective touch-pan-y select-none overflow-hidden rounded-2xl"
+                    onPointerDown={(e) => {
+                      if (swipeState.exiting) return;
+                      if ((e.target as HTMLElement).closest('button')) return;
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                      setSwipeState({
+                        active: true,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        dx: 0,
+                        dy: 0,
+                        exiting: null,
+                      });
+                    }}
+                    onPointerMove={(e) => {
+                      if (!swipeState.active || swipeState.exiting) return;
+                      setSwipeState((prev) => ({
+                        ...prev,
+                        dx: e.clientX - prev.startX,
+                        dy: e.clientY - prev.startY,
+                      }));
+                    }}
+                    onPointerUp={() => {
+                      if (!swipeState.active || swipeState.exiting) return;
+                      const { dx, dy } = swipeState;
+                      if (dx <= -75) {
+                        triggerSwipeCommit('left');
+                      } else if (dx >= 75) {
+                        triggerSwipeCommit('right');
+                      } else {
+                        setSwipeState({ active: false, startX: 0, startY: 0, dx: 0, dy: 0, exiting: null });
+                        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) {
+                          setIsFlipped((v) => !v);
+                        }
                       }
-                      className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-400"
+                    }}
+                    onPointerCancel={() => {
+                      setSwipeState({ active: false, startX: 0, startY: 0, dx: 0, dy: 0, exiting: null });
+                    }}
+                  >
+                    <div
+                      style={{
+                        transform: `translateX(${swipeState.dx}px) rotate(${(swipeState.dx / 22).toFixed(2)}deg)`,
+                        opacity: swipeState.exiting
+                          ? 0
+                          : Math.max(0.55, 1 - Math.abs(swipeState.dx) / 480),
+                        transition: swipeState.active
+                          ? 'none'
+                          : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease',
+                      }}
+                      className="relative"
                     >
-                      <Volume2 className="h-3.5 w-3.5" />
-                      Озвучити
+                      {/* Live Swipe Stamps */}
+                      {swipeState.dx <= -20 && (
+                        <div className="pointer-events-none absolute top-4 right-4 z-20 rounded-xl border-2 border-rose-500 bg-rose-950/90 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-rose-300 rotate-6">
+                          ← Не знаю
+                        </div>
+                      )}
+                      {swipeState.dx >= 20 && (
+                        <div className="pointer-events-none absolute top-4 left-4 z-20 rounded-xl border-2 border-emerald-400 bg-emerald-950/90 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-emerald-300 -rotate-6">
+                          Знаю →
+                        </div>
+                      )}
+
+                      <div
+                        className={`flip-inner cursor-grab active:cursor-grabbing min-h-[300px] w-full ${
+                          isFlipped ? 'is-flipped' : ''
+                        }`}
+                      >
+                        <div className="flip-face absolute inset-0 rounded-2xl border border-slate-800 bg-slate-900 p-6 sm:p-8 flex flex-col items-center justify-center text-center">
+                          <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-3">
+                            Свайпай вліво (Не знаю) · вправо (Знаю) · тапни щоб перевернути
+                          </p>
+                          <h3 className="text-2xl sm:text-3xl font-bold text-slate-50 leading-snug break-words">
+                            {currentFlipCard.word.en}
+                          </h3>
+                          {currentFlipCard.word.ipa && (
+                            <p className="mt-3 font-mono-script text-base text-emerald-400">
+                              {currentFlipCard.word.ipa}
+                            </p>
+                          )}
+                          {currentFlipCard.word.partOfSpeech && (
+                            <p className="mt-1.5 text-xs text-slate-400">
+                              {currentFlipCard.word.partOfSpeech}
+                            </p>
+                          )}
+                          <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                            <RotateCw className="h-3.5 w-3.5" />
+                            Перевернути
+                          </span>
+                        </div>
+
+                        <div className="flip-face flip-face-back absolute inset-0 rounded-2xl border border-emerald-900/60 bg-slate-900 p-6 sm:p-8 flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs text-slate-400">
+                                {currentFlipCard.word.en} {currentFlipCard.word.ipa || ''}
+                              </span>
+                              <span className="text-xs text-emerald-400 font-medium">
+                                Тапни, щоб повернути
+                              </span>
+                            </div>
+                            <h3 className="mt-2 text-2xl font-bold text-slate-50">
+                              {currentFlipCard.word.uk}
+                            </h3>
+                            {currentFlipCard.word.examplesJson?.[0] && (
+                              <p className="mt-3 text-sm text-slate-300">
+                                “{currentFlipCard.word.examplesJson[0].en}”
+                              </p>
+                            )}
+                          </div>
+                          {(() => {
+                            const mergedSyns = getAllSynonymsForWord(currentFlipCard.word);
+                            const mergedAnts = getAllAntonymsForWord(currentFlipCard.word);
+                            return (
+                              <div className="pt-3 border-t border-slate-800 text-xs text-slate-400 space-y-1">
+                                {mergedSyns.length > 0 && (
+                                  <p>
+                                    Синоніми:{' '}
+                                    <span className="text-slate-200">
+                                      {mergedSyns.map((s) => s.synonymEn).join(', ')}
+                                    </span>
+                                  </p>
+                                )}
+                                {mergedAnts.length > 0 && (
+                                  <p>
+                                    Антоніми:{' '}
+                                    <span className="text-slate-200">
+                                      {mergedAnts.join(', ')}
+                                    </span>
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Clean 3-Control Bottom Bar (always accessible + keyboard ← Space →) */}
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => triggerSwipeCommit('left')}
+                      className="min-h-[46px] rounded-xl border border-rose-800/70 bg-rose-950/30 px-3 text-xs sm:text-sm font-semibold text-rose-200 hover:bg-rose-950/60 transition-colors"
+                    >
+                      ← Не знаю
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsFlipped((v) => !v)}
+                      className="min-h-[46px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs sm:text-sm font-semibold text-slate-100 hover:bg-slate-800 transition-colors"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      Перевернути
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerSwipeCommit('right')}
+                      className="min-h-[46px] rounded-xl bg-emerald-700 px-3 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-600 transition-colors"
+                    >
+                      Знаю →
                     </button>
                   </div>
-
-                  <div className="flip-perspective">
-                    <div
-                      onClick={() => setIsFlipped(!isFlipped)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setIsFlipped(!isFlipped);
-                        }
-                      }}
-                      className={`flip-inner cursor-pointer min-h-[300px] w-full ${
-                        isFlipped ? 'is-flipped' : ''
-                      }`}
-                    >
-                      <div className="flip-face absolute inset-0 rounded-2xl border border-slate-800 bg-slate-900 p-6 sm:p-8 flex flex-col items-center justify-center text-center">
-                        <p className="text-xs uppercase tracking-wider text-slate-400 mb-3">
-                          Натисни, щоб перевернути картку
-                        </p>
-                        <h3 className="text-2xl sm:text-3xl font-bold text-slate-50 leading-snug break-words">
-                          {currentFlipCard.word.en}
-                        </h3>
-                        {currentFlipCard.word.ipa && (
-                          <p className="mt-3 font-mono-script text-base text-emerald-400">
-                            {currentFlipCard.word.ipa}
-                          </p>
-                        )}
-                        {currentFlipCard.word.partOfSpeech && (
-                          <p className="mt-1.5 text-xs text-slate-400">
-                            {currentFlipCard.word.partOfSpeech}
-                          </p>
-                        )}
-                        <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-                          <RotateCw className="h-3.5 w-3.5" />
-                          Перевернути
-                        </span>
-                      </div>
-
-                      <div className="flip-face flip-face-back absolute inset-0 rounded-2xl border border-emerald-900/60 bg-slate-900 p-6 sm:p-8 flex flex-col justify-between">
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs text-slate-400">
-                              {currentFlipCard.word.en} {currentFlipCard.word.ipa || ''}
-                            </span>
-                            <span className="text-xs text-emerald-400 font-medium">
-                              Натисни, щоб повернути
-                            </span>
-                          </div>
-                          <h3 className="mt-2 text-2xl font-bold text-slate-50">
-                            {currentFlipCard.word.uk}
-                          </h3>
-                          {currentFlipCard.word.examplesJson?.[0] && (
-                            <p className="mt-3 text-sm text-slate-300">
-                              “{currentFlipCard.word.examplesJson[0].en}”
-                            </p>
-                          )}
-                        </div>
-                        <div className="pt-3 border-t border-slate-800 text-xs text-slate-400 space-y-1">
-                          {currentFlipCard.word.synonyms && currentFlipCard.word.synonyms.length > 0 && (
-                            <p>
-                              Синоніми:{' '}
-                              <span className="text-slate-200">
-                                {currentFlipCard.word.synonyms.map((s) => s.synonymEn).join(', ')}
-                              </span>
-                            </p>
-                          )}
-                          {currentFlipCard.word.antonymsJson && currentFlipCard.word.antonymsJson.length > 0 && (
-                            <p>
-                              Антоніми:{' '}
-                              <span className="text-slate-200">
-                                {currentFlipCard.word.antonymsJson.join(', ')}
-                              </span>
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {isFlipped && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      {[
-                        { r: 1 as const, label: 'Знову (помилка)' },
-                        { r: 2 as const, label: 'Важко' },
-                        { r: 3 as const, label: 'Добре' },
-                        { r: 4 as const, label: 'Легко' },
-                      ].map((btn) => (
-                        <button
-                          key={btn.r}
-                          onClick={() => handleFlipRate(btn.r)}
-                          className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs sm:text-sm font-semibold text-slate-100 hover:bg-slate-800"
-                        >
-                          {btn.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </div>
               )}
 
-              {/* EXERCISE 2: FILL IN THE BLANK */}
+              {/* EXERCISE 3: CLOZE CONTEXT TEST (NO UPFRONT UKRAINIAN SPOILER!) */}
               {exMode === 'fill_blank' && currentDrillWord && blankQuestion && (
                 <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
                     <span>
-                      Вставити слово в речення ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
+                      Контекстний тест ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
+                      {` · Повторень: ${getWordPracticeCount(currentDrillWord)}×`}
                     </span>
-                    <span>Підказка: {currentDrillWord.uk}</span>
+                    <span>
+                      {currentDrillWord.partOfSpeech ? `${currentDrillWord.partOfSpeech} · ` : ''}
+                      {currentDrillWord.frequencyLabel}
+                    </span>
                   </div>
                   <p className="text-lg font-semibold leading-relaxed text-slate-50">
                     {blankQuestion.sentenceWithBlank}
@@ -1669,13 +2262,25 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     {blankQuestion.options.map((opt) => (
                       <button
                         key={opt}
-                        onClick={() => handleOptionAnswer(opt, blankQuestion.correct, 'fill_blank')}
+                        type="button"
+                        disabled={Boolean(exResult)}
+                        onClick={() =>
+                          void handleOptionAnswer(
+                            opt,
+                            blankQuestion.correct,
+                            'fill_blank',
+                            currentDrillWord.id,
+                            blankQuestion.explanationUk
+                          )
+                        }
                         className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left transition-colors ${
                           selectedOption === opt
-                            ? opt === blankQuestion.correct
+                            ? opt.toLowerCase() === blankQuestion.correct.toLowerCase()
                               ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
                               : 'border-rose-500 bg-rose-950/50 text-rose-200'
-                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                            : exResult && opt.toLowerCase() === blankQuestion.correct.toLowerCase()
+                              ? 'border-emerald-700 bg-emerald-950/30 text-emerald-200'
+                              : 'border-slate-700 text-slate-100 hover:bg-slate-800'
                         }`}
                       >
                         {opt}
@@ -1683,17 +2288,23 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     ))}
                   </div>
                   {exResult && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                      <p className={`text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {exResult.msg}
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {exResult.msg}
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          Повне речення: <strong className="text-slate-200">{blankQuestion.fullExampleEn}</strong>
+                        </p>
+                      </div>
                       <button
+                        type="button"
                         onClick={() => {
                           setExIdx((i) => i + 1);
                           setSelectedOption(null);
                           setExResult(null);
                         }}
-                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
+                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 shrink-0"
                       >
                         Далі →
                       </button>
@@ -1702,16 +2313,16 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* EXERCISE 3: MATCH UK <-> EN (SUPPORTS ALL SELECTED WORDS, PAGINATED BY 10) */}
+              {/* EXERCISE 2: MATCH UK <-> EN (MATCHED PAIRS DISAPPEAR FROM BOTH COLUMNS) */}
               {exMode === 'match_pairs' && (
                 <div className="mx-auto max-w-4xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-slate-100">
-                        Знайти відповідник між усіма вибраними словами ({practiceWords.length})
+                        Знайти відповідник (правильні пари одразу зникають)
                       </h3>
                       <p className="text-xs text-slate-400 tabular-nums">
-                        Раунд {safeMatchRound + 1} з {totalMatchRounds} · Пар у раунді: {matchBatch.length} · Знайдено:{' '}
+                        Раунд {safeMatchRound + 1} з {totalMatchRounds} · Залишилось: {remainingEnMatch.length} · Знайдено:{' '}
                         {matchBatch.filter((w) => matchedIds.includes(w.id)).length}/{matchBatch.length}
                       </p>
                     </div>
@@ -1750,248 +2361,343 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      {matchBatch.map((w) => {
-                        const isMatched = matchedIds.includes(w.id);
-                        const isSelected = matchSelectedEn === w.id;
-                        return (
-                          <button
-                            key={w.id}
-                            disabled={isMatched}
-                            onClick={() => setMatchSelectedEn(w.id)}
-                            className={`w-full min-h-[48px] rounded-xl border px-4 py-2 text-left transition-colors ${
-                              isMatched
-                                ? 'border-emerald-900 bg-emerald-950/30 text-emerald-300 opacity-55'
-                                : isSelected
+                  {remainingEnMatch.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-2">
+                        {remainingEnMatch.map((w) => {
+                          const isSelected = matchSelectedEn === w.id;
+                          return (
+                            <button
+                              key={w.id}
+                              onClick={() => setMatchSelectedEn(w.id)}
+                              className={`w-full min-h-[48px] rounded-xl border px-4 py-2 text-left transition-colors ${
+                                isSelected
                                   ? 'border-emerald-400 bg-emerald-950/50 text-slate-50'
                                   : 'border-slate-700 text-slate-100 hover:bg-slate-800'
-                            }`}
-                          >
-                            <span className="text-sm font-semibold block break-words">{w.en}</span>
-                            {w.ipa && (
-                              <span className="font-mono-script text-xs text-emerald-400 block">
-                                {w.ipa}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="space-y-2">
-                      {shuffledUkBatch.map((w) => {
-                        const isMatched = matchedIds.includes(w.id);
-                        const isErr = matchErrorId === w.id;
-                        return (
-                          <button
-                            key={w.id}
-                            disabled={isMatched}
-                            onClick={() => handleMatchUkTap(w)}
-                            className={`w-full min-h-[48px] rounded-xl border px-4 py-2 text-left text-sm transition-colors break-words ${
-                              isMatched
-                                ? 'border-emerald-900 bg-emerald-950/30 text-emerald-300 opacity-55'
-                                : isErr
+                              }`}
+                            >
+                              <span className="text-sm font-semibold block break-words">{w.en}</span>
+                              {w.ipa && (
+                                <span className="font-mono-script text-xs text-emerald-400 block">
+                                  {w.ipa}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="space-y-2">
+                        {remainingUkMatch.map((w) => {
+                          const isErr = matchErrorId === w.id;
+                          return (
+                            <button
+                              key={w.id}
+                              onClick={() => handleMatchUkTap(w)}
+                              className={`w-full min-h-[48px] rounded-xl border px-4 py-2 text-left text-sm transition-colors break-words ${
+                                isErr
                                   ? 'border-rose-500 bg-rose-950/50 text-rose-200'
                                   : 'border-slate-700 text-slate-200 hover:bg-slate-800'
-                            }`}
-                          >
-                            {w.uk}
-                          </button>
-                        );
-                      })}
+                              }`}
+                            >
+                              {w.uk}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {matchBatch.every((w) => matchedIds.includes(w.id)) && matchBatch.length > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
                       <p className="text-sm font-semibold text-emerald-400">
-                        Усі відповідники в цьому раунді знайдено!
+                        Усі відповідники в цьому раунді знайдено та прибрано!
                       </p>
-                      {safeMatchRound + 1 < totalMatchRounds && (
+                      <div className="flex items-center gap-2">
                         <button
                           onClick={() => {
-                            setMatchRound((r) => r + 1);
+                            setMatchedIds((prev) => prev.filter((id) => !matchBatch.some((w) => w.id === id)));
                             setMatchSelectedEn(null);
                           }}
-                          className="min-h-[38px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+                          className="min-h-[38px] rounded-xl border border-slate-700 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-800"
                         >
-                          Перейти до наступної групи слів →
+                          Пройти раунд ще раз
                         </button>
+                        {safeMatchRound + 1 < totalMatchRounds && (
+                          <button
+                            onClick={() => {
+                              setMatchRound((r) => r + 1);
+                              setMatchSelectedEn(null);
+                            }}
+                            className="min-h-[38px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+                          >
+                            Перейти до наступної групи слів →
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 4: REAL SYNONYMS ONLY (NO UKRAINIAN SPOILER UPFRONT, ZERO FAKE FALLBACKS) */}
+              {exMode === 'synonyms' && (
+                synonymDeck.length === 0 || !currentSynonymEntry ? (
+                  <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 text-center space-y-3">
+                    <p className="text-sm font-semibold text-slate-100">
+                      У цій невеликій вибірці слів немає підтверджених синонімів у словнику чи тезаурусі.
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      Ми прибрали штучні варіанти на кшталт «(equivalent expression)» і показуємо лише справжні синоніми.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPoolFilter('all');
+                        setCategoryFilter('all');
+                        setTopicFilter('all');
+                        setPracticeCount(0);
+                        resetPracticeProgress();
+                      }}
+                      className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+                    >
+                      Показати всі слова із синонімами
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                      <span>
+                        Знайти точний синонім ({(exIdx % synonymDeck.length) + 1} з {synonymDeck.length})
+                        {` · Повторень: ${getWordPracticeCount(currentSynonymEntry.word)}×`}
+                      </span>
+                      <span>
+                        {currentSynonymEntry.word.partOfSpeech || currentSynonymEntry.word.frequencyLabel}
+                      </span>
+                    </div>
+                    <div>
+                      <h3 className="text-2xl font-bold text-slate-50">
+                        Який синонім найточніше відповідає «{currentSynonymEntry.word.en}»?
+                      </h3>
+                      {currentSynonymEntry.word.ipa && (
+                        <p className="mt-1 font-mono-script text-sm text-emerald-400">
+                          {currentSynonymEntry.word.ipa}
+                        </p>
                       )}
                     </div>
-                  )}
-                </div>
-              )}
-
-              {/* EXERCISE 4: FIND SYNONYM (ALWAYS 4 CHOICES) */}
-              {exMode === 'synonyms' && currentDrillWord && synonymQuestion && (
-                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
-                    <span>
-                      Знайти синонім ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
-                    </span>
-                    <span>{currentDrillWord.uk}</span>
-                  </div>
-                  <div>
-                    <h3 className="text-2xl font-bold text-slate-50">
-                      Який синонім найточніше відповідає «{currentDrillWord.en}»?
-                    </h3>
-                    {currentDrillWord.ipa && (
-                      <p className="mt-1 font-mono-script text-sm text-emerald-400">
-                        {currentDrillWord.ipa}
-                      </p>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {synonymQuestion.options.map((opt) => (
-                      <button
-                        key={opt}
-                        onClick={() => handleOptionAnswer(opt, synonymQuestion.correct, 'synonym')}
-                        className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left ${
-                          selectedOption === opt
-                            ? opt === synonymQuestion.correct
-                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
-                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
-                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
-                        }`}
-                      >
-                        {opt}
-                      </button>
-                    ))}
-                  </div>
-                  {exResult && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                      <p className={`text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {exResult.msg} {synonymQuestion.nuance ? `(${synonymQuestion.nuance})` : ''}
-                      </p>
-                      <button
-                        onClick={() => {
-                          setExIdx((i) => i + 1);
-                          setSelectedOption(null);
-                          setExResult(null);
-                        }}
-                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
-                      >
-                        Наступне слово →
-                      </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {currentSynonymEntry.q.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={Boolean(exResult)}
+                          onClick={() =>
+                            void handleOptionAnswer(
+                              opt,
+                              currentSynonymEntry.q.correct,
+                              'synonym',
+                              currentSynonymEntry.word.id,
+                              currentSynonymEntry.q.whyUk,
+                              { en: currentSynonymEntry.word.en, uk: currentSynonymEntry.word.uk }
+                            )
+                          }
+                          className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left ${
+                            selectedOption === opt
+                              ? opt === currentSynonymEntry.q.correct
+                                ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                                : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                              : exResult && opt === currentSynonymEntry.q.correct
+                                ? 'border-emerald-700 bg-emerald-950/30 text-emerald-200'
+                                : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
                     </div>
-                  )}
-                </div>
-              )}
-
-              {/* EXERCISE 5: FIND ANTONYM (ALWAYS 4 CHOICES) */}
-              {exMode === 'antonyms' && currentDrillWord && antonymQuestion && (
-                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
-                    <span>
-                      Знайти антонім ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
-                    </span>
-                    <span>{currentDrillWord.uk}</span>
-                  </div>
-                  <div>
-                    <h3 className="text-2xl font-bold text-slate-50">
-                      Яке слово є антонімом до «{currentDrillWord.en}»?
-                    </h3>
-                    {currentDrillWord.ipa && (
-                      <p className="mt-1 font-mono-script text-sm text-emerald-400">
-                        {currentDrillWord.ipa}
-                      </p>
+                    {exResult && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
+                        <div className="space-y-1">
+                          <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {exResult.msg}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            Переклад: <strong className="text-slate-200">{currentSynonymEntry.word.uk}</strong>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExIdx((i) => i + 1);
+                            setSelectedOption(null);
+                            setExResult(null);
+                          }}
+                          className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 shrink-0"
+                        >
+                          Наступне слово →
+                        </button>
+                      </div>
                     )}
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {antonymQuestion.options.map((opt) => (
-                      <button
-                        key={opt}
-                        onClick={() => handleOptionAnswer(opt, antonymQuestion.correct, 'antonym')}
-                        className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left ${
-                          selectedOption === opt
-                            ? opt === antonymQuestion.correct
-                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
-                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
-                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
-                        }`}
-                      >
-                        {opt}
-                      </button>
-                    ))}
+                )
+              )}
+
+              {/* EXERCISE 5: REAL ANTONYMS ONLY (NO UKRAINIAN SPOILER UPFRONT, ZERO FAKE FALLBACKS) */}
+              {exMode === 'antonyms' && (
+                antonymDeck.length === 0 || !currentAntonymEntry ? (
+                  <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 text-center space-y-3">
+                    <p className="text-sm font-semibold text-slate-100">
+                      У цій невеликій вибірці слів немає зафіксованих антонімів (для частини іменників чи фраз антонім нетиповий).
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      Штучні заглушки на кшталт «opposite of ...» повністю прибрані.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPoolFilter('all');
+                        setCategoryFilter('all');
+                        setTopicFilter('all');
+                        setPracticeCount(0);
+                        resetPracticeProgress();
+                      }}
+                      className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+                    >
+                      Показати всі слова з антонімами
+                    </button>
                   </div>
-                  {exResult && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                      <p className={`text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {exResult.msg}
-                      </p>
-                      <button
-                        onClick={() => {
-                          setExIdx((i) => i + 1);
-                          setSelectedOption(null);
-                          setExResult(null);
-                        }}
-                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
-                      >
-                        Наступне слово →
-                      </button>
+                ) : (
+                  <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                      <span>
+                        Знайти антонім ({(exIdx % antonymDeck.length) + 1} з {antonymDeck.length})
+                        {` · Повторень: ${getWordPracticeCount(currentAntonymEntry.word)}×`}
+                      </span>
+                      <span>
+                        {currentAntonymEntry.word.partOfSpeech || currentAntonymEntry.word.frequencyLabel}
+                      </span>
                     </div>
-                  )}
-                </div>
+                    <div>
+                      <h3 className="text-2xl font-bold text-slate-50">
+                        Який вираз є антонімом до «{currentAntonymEntry.word.en}»?
+                      </h3>
+                      {currentAntonymEntry.word.ipa && (
+                        <p className="mt-1 font-mono-script text-sm text-emerald-400">
+                          {currentAntonymEntry.word.ipa}
+                        </p>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {currentAntonymEntry.q.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={Boolean(exResult)}
+                          onClick={() =>
+                            void handleOptionAnswer(
+                              opt,
+                              currentAntonymEntry.q.correct,
+                              'antonym',
+                              currentAntonymEntry.word.id,
+                              currentAntonymEntry.q.whyUk,
+                              { en: currentAntonymEntry.word.en, uk: currentAntonymEntry.word.uk }
+                            )
+                          }
+                          className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left ${
+                            selectedOption === opt
+                              ? opt === currentAntonymEntry.q.correct
+                                ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                                : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                              : exResult && opt === currentAntonymEntry.q.correct
+                                ? 'border-emerald-700 bg-emerald-950/30 text-emerald-200'
+                                : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                    {exResult && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
+                        <div className="space-y-1">
+                          <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {exResult.msg}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            Переклад: <strong className="text-slate-200">{currentAntonymEntry.word.uk}</strong>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExIdx((i) => i + 1);
+                            setSelectedOption(null);
+                            setExResult(null);
+                          }}
+                          className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 shrink-0"
+                        >
+                          Наступне слово →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
               )}
 
-              {/* EXERCISE 6: SITUATIONAL USAGE & CONFUSED WORDS */}
-              {exMode === 'usage_nuance' && currentUsageQ && (
+              {/* EXERCISE 6: COLLOCATIONS & PREPOSITIONAL PRECISION (NO UPFRONT SPOILER!) */}
+              {exMode === 'collocations_build' && currentDrillWord && collocationQuestion && (
                 <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
                     <span>
-                      Ситуації вживання і спірні слова ({(exIdx % usageQuestions.length) + 1} з {usageQuestions.length})
+                      Колокації й прийменники ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
+                      {` · Повторень: ${getWordPracticeCount(currentDrillWord)}×`}
                     </span>
-                    <span>
-                      {currentUsageQ.questionType === 'confused_pair'
-                        ? 'Спірна пара / типова плутанина'
-                        : 'Ситуація вживання'}
-                    </span>
+                    <span>{currentDrillWord.frequencyLabel}</span>
                   </div>
-
-                  <div>
-                    <h3 className="text-lg sm:text-xl font-bold text-slate-50 leading-snug">
-                      {currentUsageQ.promptUk}
-                    </h3>
-                    {currentUsageQ.ipa && (
-                      <p className="mt-1 font-mono-script text-xs text-emerald-400">
-                        {currentUsageQ.targetEn} · {currentUsageQ.ipa}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="space-y-2.5">
-                    {currentUsageQ.options.map((opt) => (
+                  <p className="text-lg font-semibold leading-relaxed text-slate-50">
+                    {collocationQuestion.sentenceWithBlank}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {collocationQuestion.options.map((opt) => (
                       <button
                         key={opt}
+                        type="button"
+                        disabled={Boolean(exResult)}
                         onClick={() =>
-                          handleOptionAnswer(
+                          void handleOptionAnswer(
                             opt,
-                            currentUsageQ.correctOption,
-                            'usage_nuance',
-                            currentUsageQ.wordId,
-                            currentUsageQ.explanationUk
+                            collocationQuestion.correct,
+                            'collocations_build',
+                            collocationQuestion.wordId,
+                            collocationQuestion.explanationUk,
+                            { en: collocationQuestion.targetEn, uk: collocationQuestion.targetUk }
                           )
                         }
-                        className={`w-full min-h-[46px] rounded-xl border px-4 py-2.5 text-sm font-medium text-left transition-colors ${
+                        className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left transition-colors ${
                           selectedOption === opt
-                            ? opt === currentUsageQ.correctOption
+                            ? opt.toLowerCase() === collocationQuestion.correct.toLowerCase()
                               ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
                               : 'border-rose-500 bg-rose-950/50 text-rose-200'
-                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                            : exResult && opt.toLowerCase() === collocationQuestion.correct.toLowerCase()
+                              ? 'border-emerald-700 bg-emerald-950/30 text-emerald-200'
+                              : 'border-slate-700 text-slate-100 hover:bg-slate-800'
                         }`}
                       >
                         {opt}
                       </button>
                     ))}
                   </div>
-
                   {exResult && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-                      <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {exResult.msg}
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {exResult.msg}
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          Повне речення: <strong className="text-slate-200">{collocationQuestion.fullSentenceEn}</strong>
+                        </p>
+                      </div>
                       <button
+                        type="button"
                         onClick={() => {
                           setExIdx((i) => i + 1);
                           setSelectedOption(null);
@@ -1999,8 +2705,325 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                         }}
                         className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 shrink-0"
                       >
-                        Далі →
+                        Наступне слово →
                       </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 7: AUDIO-FIRST DICTATION & SPELLING (TRANSLATION HIDDEN BY DEFAULT!) */}
+              {exMode === 'spelling_audio' && currentDrillWord && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                    <span>
+                      Аудіо-диктант і правопис ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
+                    </span>
+                    <span>
+                      {currentDrillWord.partOfSpeech ? `${currentDrillWord.partOfSpeech} · ` : ''}
+                      {currentDrillWord.frequencyLabel}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                    <div>
+                      <p className="text-xs text-slate-400">Прослухай вимову та запиши без орфографічних помилок:</p>
+                      {showDictationTranslation || exResult ? (
+                        <p className="mt-1 text-base font-bold text-slate-50">{currentDrillWord.uk}</p>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setShowDictationTranslation(true)}
+                          className="mt-1 text-xs font-semibold text-emerald-400 hover:underline"
+                        >
+                          Показати переклад як підказку
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        speakEnglishWord(
+                          currentDrillWord.en,
+                          dashboard.user.accent,
+                          currentDrillWord.audioUrl
+                        )
+                      }
+                      className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 hover:bg-slate-200"
+                    >
+                      <Volume2 className="h-4 w-4" />
+                      Прослухати вимову
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setShowSpellingHint((v) => !v)}
+                      className="text-emerald-400 hover:underline"
+                    >
+                      {showSpellingHint ? 'Сховати IPA' : 'Підказка (IPA-транскрипція і довжина)'}
+                    </button>
+                    {showSpellingHint && (
+                      <span className="font-mono-script text-slate-300">
+                        {currentDrillWord.ipa || 'IPA не вказано'} · {currentDrillWord.en.length} симв.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={typedAnswer}
+                      onChange={(e) => setTypedAnswer(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !exResult) {
+                          e.preventDefault();
+                          void handleTypedSubmit('spelling_audio');
+                        }
+                      }}
+                      placeholder="Напиши почуте слово / фразу без помилок..."
+                      className="flex-1 min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleTypedSubmit('spelling_audio')}
+                      className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-600 whitespace-nowrap"
+                    >
+                      Перевірити правопис
+                    </button>
+                  </div>
+
+                  {exResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+                      <p className={`text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {exResult.msg}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExIdx((i) => i + 1);
+                          setTypedAnswer('');
+                          setShowSpellingHint(false);
+                          setShowDictationTranslation(false);
+                          setExResult(null);
+                        }}
+                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 shrink-0"
+                      >
+                        Наступне слово →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 8: ERROR SPOTTING & NATURAL C1 CORRECTION (ZERO SPOILER UPFRONT!) */}
+              {exMode === 'error_spot' && currentErrorSpotQ && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                    <span>
+                      Знайди й виправ помилку ({(exIdx % errorSpotQuestions.length) + 1} з {errorSpotQuestions.length})
+                    </span>
+                    <span>{currentErrorSpotQ.categoryLabel}</span>
+                  </div>
+
+                  <div>
+                    <p className="text-xs text-slate-400 mb-1">
+                      Уважно прочитай речення й обери точне виправлення:
+                    </p>
+                    <h3 className="text-lg sm:text-xl font-bold text-slate-50 leading-snug">
+                      {currentErrorSpotQ.sentencePromptEn}
+                    </h3>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {currentErrorSpotQ.options.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={Boolean(exResult)}
+                        onClick={() =>
+                          void handleOptionAnswer(
+                            opt,
+                            currentErrorSpotQ.correct,
+                            'error_spot',
+                            currentErrorSpotQ.wordId,
+                            currentErrorSpotQ.explanationUk,
+                            { en: currentErrorSpotQ.targetEn, uk: currentErrorSpotQ.ruleUk }
+                          )
+                        }
+                        className={`w-full min-h-[46px] rounded-xl border px-4 py-2.5 text-sm font-medium text-left transition-colors ${
+                          selectedOption === opt
+                            ? opt === currentErrorSpotQ.correct
+                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                            : exResult && opt === currentErrorSpotQ.correct
+                              ? 'border-emerald-700 bg-emerald-950/30 text-emerald-200'
+                              : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+
+                  {exResult && (
+                    <div className="space-y-3 pt-2 border-t border-slate-800">
+                      <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {exResult.msg}
+                      </p>
+                      <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 text-xs space-y-1">
+                        <p className="text-rose-300">
+                          Слабке місце: <span className="line-through">{currentErrorSpotQ.flawedHighlight}</span>
+                        </p>
+                        <p className="text-emerald-300 font-semibold">Правило: {currentErrorSpotQ.ruleUk}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSaveCommonMistakeToLog({
+                              sentenceWithGapEn: currentErrorSpotQ.sentencePromptEn,
+                              wrongSampleEn: currentErrorSpotQ.flawedHighlight,
+                              correctOption: currentErrorSpotQ.correct,
+                              explanationUk: currentErrorSpotQ.explanationUk,
+                              ruleUk: currentErrorSpotQ.ruleUk,
+                            })
+                          }
+                          className="min-h-[36px] rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                        >
+                          + Додати у «Мої помилки»
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExIdx((i) => i + 1);
+                            setSelectedOption(null);
+                            setExResult(null);
+                            setMistakeSavedNotice(null);
+                          }}
+                          className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 shrink-0"
+                        >
+                          Далі →
+                        </button>
+                      </div>
+                      {mistakeSavedNotice && (
+                        <p className="text-xs font-medium text-emerald-400">{mistakeSavedNotice}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 9: COMMON MISTAKES & HIGH-FREQUENCY TRAPS (HIDE RULE TITLE & WRONG SAMPLE BEFORE ANSWER!) */}
+              {exMode === 'common_mistakes_drill' && currentCommonMistakeQ && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap gap-1.5 pb-2 border-b border-slate-800">
+                    {(
+                      ['Усі', 'Прийменники', 'Дієслова', 'Граматика', 'Лексика й фальшиві друзі'] as CommonMistakeCategory[]
+                    ).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setMistakeCatFilter(cat);
+                          setExIdx(0);
+                          setSelectedOption(null);
+                          setExResult(null);
+                          setMistakeSavedNotice(null);
+                        }}
+                        className={`min-h-[32px] rounded-lg px-2.5 text-xs font-medium whitespace-nowrap ${
+                          mistakeCatFilter === cat
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                    <span>
+                      {currentCommonMistakeQ.category} · {(exIdx % filteredCommonMistakes.length) + 1} з{' '}
+                      {filteredCommonMistakes.length}
+                    </span>
+                    <span>Без підказки до відповіді</span>
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-sm text-slate-300">{currentCommonMistakeQ.promptUk}</p>
+                    <p className="text-lg font-bold text-slate-50 leading-snug">
+                      {currentCommonMistakeQ.sentenceWithGapEn}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {currentCommonMistakeQ.options.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={Boolean(exResult)}
+                        onClick={() =>
+                          void handleOptionAnswer(
+                            opt,
+                            currentCommonMistakeQ.correctOption,
+                            'common_mistakes_drill',
+                            currentCommonMistakeQ.wordId,
+                            `${currentCommonMistakeQ.explanationUk} (${currentCommonMistakeQ.ruleUk})`,
+                            { en: currentCommonMistakeQ.correctOption, uk: currentCommonMistakeQ.titleUk }
+                          )
+                        }
+                        className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left transition-colors ${
+                          selectedOption === opt
+                            ? opt === currentCommonMistakeQ.correctOption
+                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                            : exResult && opt === currentCommonMistakeQ.correctOption
+                              ? 'border-emerald-700 bg-emerald-950/30 text-emerald-200'
+                              : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+
+                  {exResult && (
+                    <div className="space-y-3 pt-2 border-t border-slate-800">
+                      <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {exResult.msg}
+                      </p>
+                      <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 text-xs space-y-1">
+                        <p className="font-semibold text-amber-300">{currentCommonMistakeQ.titleUk}</p>
+                        <p className="text-rose-300">
+                          Типова хиба: <span className="line-through">{currentCommonMistakeQ.wrongSampleEn}</span>
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveCommonMistakeToLog(currentCommonMistakeQ)}
+                          className="min-h-[36px] rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                        >
+                          + Додати у «Мої помилки»
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExIdx((i) => i + 1);
+                            setSelectedOption(null);
+                            setExResult(null);
+                            setMistakeSavedNotice(null);
+                          }}
+                          className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
+                        >
+                          Наступна пастка →
+                        </button>
+                      </div>
+                      {mistakeSavedNotice && (
+                        <p className="text-xs font-medium text-emerald-400">{mistakeSavedNotice}</p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2033,7 +3056,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     onClick={() => setTransDirection(d.id as 'uk_to_en' | 'en_to_uk')}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
                       transDirection === d.id
-                        ? 'bg-slate-900 text-slate-100 shadow-sm'
+                        ? 'bg-slate-900 text-slate-100'
                         : 'text-slate-400'
                     }`}
                   >
@@ -2060,9 +3083,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               </button>
             </div>
 
-            {passageMeta && passageMeta.usedWords.length > 0 && (
+            {(showPassageIdeal || Boolean(transResult)) && passageMeta && passageMeta.usedWords.length > 0 && (
               <div className="rounded-xl bg-slate-950/60 px-4 py-2.5 text-xs text-slate-300">
-                Слова для використання у перекладі:{' '}
+                Вжиті слова й вирази зі словника:{' '}
                 <strong className="text-slate-100">{passageMeta.usedWords.join(' · ')}</strong>
               </div>
             )}
@@ -2106,7 +3129,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
             {showPassageIdeal && passageMeta?.idealEn && (
               <div className="rounded-xl border border-emerald-900 bg-emerald-950/30 p-4 space-y-1.5">
-                <p className="text-xs font-bold text-emerald-300">Еталонний переклад (B2→C1):</p>
+                <p className="text-xs font-bold text-emerald-300">Еталонний переклад:</p>
                 <p className="text-sm font-medium text-slate-100">{passageMeta.idealEn}</p>
                 {passageMeta.notesUk && (
                   <p className="text-xs text-slate-400">{passageMeta.notesUk}</p>
@@ -2198,7 +3221,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500 px-3.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${questionLoading ? 'animate-spin' : ''}`} />
-                {questionLoading ? 'Оновлюю...' : 'Нові 5 питань'}
+                {questionLoading ? 'Оновлюю...' : 'Нові 6 питань'}
               </button>
             </div>
 
@@ -2217,12 +3240,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                         <span className="font-semibold text-emerald-400">
                           Питання {idx + 1} · {q.grammarFocusUk}
                         </span>
-                        {q.hintWords.length > 0 && (
-                          <span className="text-slate-400">
-                            Слова-орієнтири:{' '}
-                            <strong className="text-slate-200">{q.hintWords.join(', ')}</strong>
-                          </span>
-                        )}
                       </div>
 
                       <p className="text-sm sm:text-base font-semibold text-slate-100">
@@ -2261,6 +3278,11 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           <p>
                             <strong>Правильний переклад:</strong> {res.correctedEn}
                           </p>
+                          {q.hintWords.length > 0 && (
+                            <p className="text-slate-300">
+                              <strong>Вжиті слова зі словника:</strong> {q.hintWords.join(', ')}
+                            </p>
+                          )}
                           <p>
                             <strong>Чому саме так / що не так:</strong> {res.explanationUk}
                           </p>
@@ -2284,7 +3306,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               <MessageSquareQuote className="h-5 w-5 text-emerald-400 mt-0.5 shrink-0" />
               <div>
                 <h2 className="text-base font-bold text-slate-100">
-                  Вправи на вивчення фраз і виразів (B2 → C1)
+                  Вправи на вивчення фраз і виразів
                 </h2>
                 <p className="text-xs text-slate-400">
                   Повні фрази й вирази зі словника та фідбеку з англійською IPA-транскрипцією й перевіркою твого речення.
@@ -2334,7 +3356,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               uk: p.meaningUk,
                               ipa: p.ipa,
                               partOfSpeech: 'сталий вираз',
-                              sourceLabel: 'Вправа на фрази B2→C1',
+                              sourceLabel: 'Вправа на фрази',
                             })
                           }
                           className="min-h-[36px] shrink-0 rounded-xl border border-emerald-500 px-3 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30"
@@ -2408,8 +3430,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               <h2 className="text-base font-bold text-slate-100">Фідбек від репетитора</h2>
             </div>
             <p className="text-xs leading-relaxed text-slate-300">
-              Завантаж файл <strong>.md / .txt</strong> або встав текст фідбеку сюди чи надішли у Telegram-бот{' '}
-              <strong>@{APP_CONFIG.telegramBotUsername}</strong>. Система бере слова з розділу <em>Words to learn</em> і правильні варіанти <em>Better</em> із <em>Words used incorrectly</em> (не додаючи заголовок файлу), а правила вплітає у вправи.
+              Завантаж файл <strong>.md / .txt</strong> (фідбек репетитора або список слів/виразів) чи встав текст сюди. Система додає слова з <em>Words to learn</em>, правильні варіанти <em>Better</em> із <em>Words used incorrectly</em>, правила для повторення та ідеї для нових вправ (дублікати ігноруються).
             </p>
 
             {/* File upload for .md / .txt tutor feedback */}
@@ -2419,7 +3440,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                   <FileUp className="h-4 w-4 text-emerald-400 shrink-0" />
                   {uploadedFileName
                     ? `Завантажено: ${uploadedFileName}`
-                    : 'Завантажити файл фідбеку (.md або .txt)'}
+                    : 'Завантажити файл фідбеку або слів (.md або .txt)'}
                 </span>
                 <span className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-emerald-400">
                   Обрати файл
@@ -2435,7 +3456,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 <button
                   type="button"
                   disabled={tutorAnalyzing}
-                  onClick={() => submitTutorFeedbackText(tutorInput)}
+                  onClick={() => submitTutorFeedbackText(tutorInput, uploadedFileName || undefined)}
                   className="w-full min-h-[38px] rounded-lg bg-emerald-700/80 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   Одразу проаналізувати завантажений файл
@@ -2447,7 +3468,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               rows={9}
               value={tutorInput}
               onChange={(e) => setTutorInput(e.target.value)}
-              placeholder="Або встав повний текст фідбеку від репетитора (Recommendations, Words to learn, Words used incorrectly)..."
+              placeholder="Або встав текст фідбеку / списку слів (Recommendations, Words to learn, Words used incorrectly, Word bank)..."
               className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3.5 text-sm text-slate-100"
             />
             {tutorError && <p className="text-xs text-rose-400">{tutorError}</p>}
@@ -2464,14 +3485,60 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               <Sparkles className="h-4 w-4" />
               {tutorAnalyzing
                 ? 'Аналізую та розподіляю в ігри...'
-                : 'Проаналізувати фідбек і взяти слова'}
+                : 'Проаналізувати файл і взяти слова'}
             </button>
           </form>
 
           <div className="lg:col-span-7 space-y-4">
+            {proposalsList.length > 0 && (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                    Правила та ідеї, що ще варто створити ({proposalsList.filter((p) => p.status === 'pending').length} активних)
+                  </p>
+                </div>
+                <ul className="space-y-2">
+                  {proposalsList.slice(0, 12).map((p) => (
+                    <li
+                      key={p.id}
+                      className="flex items-start justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleProposal(p)}
+                        className="flex-1 text-left space-y-0.5"
+                      >
+                        <p
+                          className={`font-semibold ${
+                            p.status === 'done'
+                              ? 'line-through text-slate-500'
+                              : 'text-slate-100'
+                          }`}
+                        >
+                          {p.status === 'done' ? '✓ ' : '• '}
+                          {p.title}
+                        </p>
+                        {p.details && (
+                          <p className="text-[11px] text-slate-400">{p.details}</p>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProposal(p.id)}
+                        className="p-1 text-slate-500 hover:text-rose-400 shrink-0"
+                        aria-label="Видалити ідею"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {tutorHistory.length === 0 ? (
               <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-sm text-slate-400">
-                Поки немає збереженого фідбеку. Завантаж .md-файл, встав текст ліворуч або надішли боту.
+                Поки немає збереженого фідбеку. Завантаж .md / .txt файл або встав текст ліворуч.
               </div>
             ) : (
               tutorHistory.map((fb) => {
@@ -2487,7 +3554,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-xs text-slate-400 tabular-nums">
-                          {fb.date} · джерело: {fb.source === 'telegram' ? 'Telegram-бот' : 'сайт'}
+                          {fb.date} · завантажено на сайті
                         </p>
                         <h3 className="mt-1 text-base font-bold text-slate-100">
                           Наступний урок: {fb.nextLessonTopicUk}
@@ -2657,7 +3724,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           </p>
                         ) : (
                           <p className="text-[11px] text-slate-400">
-                            Завантаж .md-файл фідбеку або надішли його в Telegram-бот @{APP_CONFIG.telegramBotUsername} — тижневі правила та вправи створяться автоматично.
+                            Завантаж .md-файл фідбеку — тижневі правила та вправи створяться автоматично.
                           </p>
                         )}
                       </div>
@@ -2990,11 +4057,26 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       {/* TAB 7: MISTAKES */}
       {tab === 'mistakes' && (
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-bold text-slate-100">
               Мої помилки ({mistakesList.length})
             </h2>
-            <BookOpen className="h-4 w-4 text-slate-400" />
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setExMode('common_mistakes_drill');
+                  setExIdx(0);
+                  setSelectedOption(null);
+                  setExResult(null);
+                  setTab('words_practice');
+                }}
+                className="min-h-[36px] rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600"
+              >
+                Тренувати типові помилки ({allCommonMistakes.length})
+              </button>
+              <BookOpen className="h-4 w-4 text-slate-400" />
+            </div>
           </div>
           {mistakesList.length === 0 ? (
             <p className="text-sm text-slate-400">Поки немає відкритих помилок.</p>

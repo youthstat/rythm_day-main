@@ -1,12 +1,12 @@
 {
-  "projectId": "endless-fragment-sv0ns",
-  "appId": "1:672351181726:web:f31fa1da51b8ceb486948f",
-  "apiKey": "AIzaSyA4OuCSMjMHLLWHJgwP2pLo96TASNP4nSY",
-  "authDomain": "endless-fragment-sv0ns.firebaseapp.com",
-  "firestoreDatabaseId": "(default)",
-  "storageBucket": "endless-fragment-sv0ns.firebasestorage.app",
-  "messagingSenderId": "672351181726",
+  "projectId": "starlit-hologram-vx30v",
+  "appId": "1:75676656242:web:dfe830f6b7346a77f158eb",
+  "apiKey": "AIzaSyBasQe2RPnPr9NMLfYthRNmanAkO-jqV-o",
+  "authDomain": "starlit-hologram-vx30v.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-rythmdaymain-43a42c17-70f3-4aed-b6ec-0b221bed1ea7",
+  "storageBucket": "starlit-hologram-vx30v.firebasestorage.app",
+  "messagingSenderId": "75676656242",
   "measurementId": "",
-  "oAuthClientId": "672351181726-88a9qfpaor5cq2h3clsfkatcf3pamcua.apps.googleusercontent.com",
+  "oAuthClientId": "75676656242-e8elsr4sjfs2klir1ruuvfanpcgvm0bp.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

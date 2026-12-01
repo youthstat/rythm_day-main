@@ -1,16 +1,13 @@
 import type { User } from 'firebase/auth';
 import {
-  addDoc,
-  collection,
-  deleteDoc,
   doc,
   getDoc,
-  getDocs,
   serverTimestamp,
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
+import { canonicalWordKey } from './tutorFeedbackParser.ts';
 import type { LocalStoreState } from './localStore.ts';
 
 function stripUndefined<T>(value: T): T {
@@ -33,7 +30,7 @@ export async function ensureUserProfileDoc(user: User): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const email = (user.email || '').slice(0, 320);
-  const displayName = (user.displayName || user.email || 'Користувач').slice(0, 120);
+  const displayName = (user.displayName || user.email || 'Власник').slice(0, 120);
 
   let snap;
   try {
@@ -70,6 +67,101 @@ export async function ensureUserProfileDoc(user: User): Promise<void> {
   }
 }
 
+function getWordSyncKey(en: string): string {
+  return canonicalWordKey(en) || en.trim().toLowerCase();
+}
+
+function mergeDeletedWordMaps(
+  cloudMap?: Record<string, number>,
+  localMap?: Record<string, number>
+): Record<string, number> {
+  const merged: Record<string, number> = {};
+  for (const src of [cloudMap, localMap]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const [k, ts] of Object.entries(src)) {
+      if (!k || typeof ts !== 'number' || !Number.isFinite(ts)) continue;
+      merged[k] = Math.max(merged[k] || 0, ts);
+    }
+  }
+  return merged;
+}
+
+function isWordTombstoned(
+  word: LocalStoreState['words'][number],
+  deletedMap: Record<string, number>
+): boolean {
+  const key = getWordSyncKey(word.en);
+  if (!key) return false;
+  const deletedAt = deletedMap[key];
+  if (!deletedAt) return false;
+  const createdAtMs = word.createdAt ? Date.parse(word.createdAt) : 0;
+  return !Number.isFinite(createdAtMs) || deletedAt >= createdAtMs;
+}
+
+function mergeWords(
+  cloudWords: LocalStoreState['words'],
+  localWords: LocalStoreState['words'],
+  deletedMap: Record<string, number>
+) {
+  const cloudByKey = new Map<string, number>();
+  const merged: LocalStoreState['words'] = [];
+  let changed = false;
+
+  for (const cw of cloudWords) {
+    if (isWordTombstoned(cw, deletedMap)) {
+      changed = true;
+      continue;
+    }
+    const key = getWordSyncKey(cw.en);
+    if (!key) continue;
+    if (cloudByKey.has(key)) {
+      changed = true;
+      continue;
+    }
+    cloudByKey.set(key, merged.length);
+    merged.push({ ...cw });
+  }
+
+  for (const lw of localWords) {
+    if (isWordTombstoned(lw, deletedMap)) continue;
+    const key = getWordSyncKey(lw.en);
+    if (!key) continue;
+    const existingIdx = cloudByKey.get(key);
+    if (existingIdx !== undefined) {
+      const cw = merged[existingIdx];
+      const cwMissing = !cw.uk?.trim() || cw.uk.trim().toLowerCase() === 'уточнити переклад';
+      const lwHas = lw.uk?.trim() && lw.uk.trim().toLowerCase() !== 'уточнити переклад';
+      if (cwMissing && lwHas) {
+        merged[existingIdx] = { ...cw, uk: lw.uk, needsReview: false };
+        changed = true;
+      }
+      continue;
+    }
+    cloudByKey.set(key, merged.length);
+    merged.push(lw);
+    changed = true;
+  }
+  return { merged, changed };
+}
+
+function mergeByKey<T>(
+  cloudList: T[] | undefined,
+  localList: T[] | undefined,
+  getKey: (item: T) => string
+): { merged: T[]; changed: boolean } {
+  const base = Array.isArray(cloudList) ? [...cloudList] : [];
+  const seen = new Set(base.map(getKey));
+  let changed = false;
+  for (const item of localList || []) {
+    const k = getKey(item);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    base.push(item);
+    changed = true;
+  }
+  return { merged: base, changed };
+}
+
 export async function loadCloudAppState(
   user: User,
   localState: LocalStoreState
@@ -89,26 +181,141 @@ export async function loadCloudAppState(
   if (snap.exists()) {
     const docData = snap.data() as { state?: LocalStoreState };
     if (docData?.state && typeof docData.state === 'object') {
+      const cloudState = docData.state;
+      const mergedDeletedMap = mergeDeletedWordMaps(
+        cloudState.deletedWordMap,
+        localState.deletedWordMap
+      );
+
+      // If this browser only just ran starter auto-seeding without user edits,
+      // trust the authoritative cloud state completely and never inject starter words back.
+      if (localState.isAutoSeedOnly) {
+        const cleanCloudWords = (cloudState.words || []).filter(
+          (w) => !isWordTombstoned(w, mergedDeletedMap)
+        );
+        return {
+          ...localState,
+          ...cloudState,
+          isAutoSeedOnly: false,
+          initialAssetsSeededV1: true,
+          deletedWordMap: mergedDeletedMap,
+          words: cleanCloudWords,
+          user: {
+            ...localState.user,
+            ...cloudState.user,
+            uid: user.uid,
+            email: user.email || cloudState.user?.email || localState.user.email,
+            displayName:
+              user.displayName ||
+              cloudState.user?.displayName ||
+              localState.user.displayName,
+          },
+        };
+      }
+
+      const cloudLockMs = cloudState.baseLockedAt ? Date.parse(cloudState.baseLockedAt) : 0;
+      const localLockMs = localState.baseLockedAt ? Date.parse(localState.baseLockedAt) : 0;
+      const localUpdatedMs = localState.localUpdatedAt || 0;
+      const cloudUpdatedMs = cloudState.localUpdatedAt || 0;
+      const cloudWordsList = cloudState.words || [];
+      const localWordsList = localState.words || [];
+
+      let resolvedWords: LocalStoreState['words'];
+      let wordsChanged = false;
+
+      if (cloudLockMs > localLockMs && cloudLockMs >= localUpdatedMs) {
+        resolvedWords = cloudWordsList.filter((w) => !isWordTombstoned(w, mergedDeletedMap));
+        wordsChanged = resolvedWords.length !== cloudWordsList.length;
+      } else if (localLockMs > cloudLockMs && localLockMs >= cloudUpdatedMs) {
+        resolvedWords = localWordsList.filter((w) => !isWordTombstoned(w, mergedDeletedMap));
+        wordsChanged = true;
+      } else if (localUpdatedMs > cloudUpdatedMs) {
+        // Single-owner app: newer local edits/deletions are authoritative and replace older cloud list
+        resolvedWords = localWordsList.filter((w) => !isWordTombstoned(w, mergedDeletedMap));
+        wordsChanged = true;
+      } else if (cloudUpdatedMs > localUpdatedMs) {
+        resolvedWords = cloudWordsList.filter((w) => !isWordTombstoned(w, mergedDeletedMap));
+        wordsChanged = resolvedWords.length !== cloudWordsList.length;
+      } else {
+        const wordsMerge = mergeWords(
+          cloudWordsList,
+          localWordsList,
+          mergedDeletedMap
+        );
+        resolvedWords = wordsMerge.merged;
+        wordsChanged = wordsMerge.changed;
+      }
+
+      const fbMerge = mergeByKey(
+        cloudState.tutorFeedbacks,
+        localState.tutorFeedbacks,
+        (f) => `${f.date}|${(f.rawText || '').slice(0, 140).trim().toLowerCase()}`
+      );
+      const propMerge = mergeByKey(
+        cloudState.developerProposals,
+        localState.developerProposals,
+        (p) => p.title.trim().toLowerCase()
+      );
+      const mistakeMerge = mergeByKey(
+        cloudState.mistakes,
+        localState.mistakes,
+        (m) => `${m.userFragment.trim().toLowerCase()}|${m.correction.trim().toLowerCase()}`
+      );
+      const writingLogsMerge = mergeByKey(
+        cloudState.screenwritingLogs || [],
+        localState.screenwritingLogs || [],
+        (l) => `${l.date}|${l.projectOrScene.trim().toLowerCase()}|${l.pagesWritten}|${(l.whatWorkedUk || '').slice(0, 40)}`
+      );
+
       const merged: LocalStoreState = {
         ...localState,
-        ...docData.state,
+        ...cloudState,
+        isAutoSeedOnly: false,
+        deletedWordMap: mergedDeletedMap,
+        baseLockedAt:
+          localLockMs >= cloudLockMs
+            ? localState.baseLockedAt || cloudState.baseLockedAt
+            : cloudState.baseLockedAt,
+        baseWordsCount:
+          localLockMs >= cloudLockMs
+            ? localState.baseWordsCount ?? cloudState.baseWordsCount
+            : cloudState.baseWordsCount,
+        localUpdatedAt: Math.max(localUpdatedMs, cloudUpdatedMs, Date.now()),
+        initialAssetsSeededV1: Boolean(
+          cloudState.initialAssetsSeededV1 || localState.initialAssetsSeededV1
+        ),
+        translationsBackfilledV1: Boolean(
+          cloudState.translationsBackfilledV1 || localState.translationsBackfilledV1
+        ),
+        nextId: Math.max(cloudState.nextId || 100, localState.nextId || 100),
+        words: resolvedWords,
+        tutorFeedbacks: fbMerge.merged,
+        developerProposals: propMerge.merged,
+        mistakes: mistakeMerge.merged,
+        screenwritingLogs: writingLogsMerge.merged,
         user: {
           ...localState.user,
-          ...docData.state.user,
+          ...cloudState.user,
           uid: user.uid,
-          email: user.email || docData.state.user?.email || localState.user.email,
+          email: user.email || cloudState.user?.email || localState.user.email,
           displayName:
             user.displayName ||
-            docData.state.user?.displayName ||
+            cloudState.user?.displayName ||
             localState.user.displayName,
         },
       };
+
+      if (wordsChanged || fbMerge.changed || propMerge.changed || mistakeMerge.changed) {
+        await writeCloudAppState(user, merged);
+      }
+
       return merged;
     }
   }
 
   const initialForUser: LocalStoreState = {
     ...localState,
+    isAutoSeedOnly: false,
     user: {
       ...localState.user,
       uid: user.uid,
@@ -144,11 +351,49 @@ export function queueCloudAppStateSave(state: LocalStoreState) {
   syncTimer = setTimeout(() => {
     const snapshot = pendingState;
     pendingState = null;
+    syncTimer = null;
     if (!snapshot || !auth.currentUser) return;
     void writeCloudAppState(auth.currentUser, snapshot).catch((err) => {
       console.error('Cloud sync failed:', err);
     });
-  }, 600);
+  }, 400);
+}
+
+export function flushPendingCloudSave() {
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  const snapshot = pendingState;
+  pendingState = null;
+  if (!snapshot || !auth.currentUser) return;
+  void writeCloudAppState(auth.currentUser, snapshot).catch((err) => {
+    console.error('Cloud flush failed:', err);
+  });
+}
+
+export async function syncLocalStateToCloudNow(state: LocalStoreState): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  pendingState = null;
+  await writeCloudAppState(user, state);
+}
+
+export async function overwriteCloudWithLocalState(
+  user: User,
+  state: LocalStoreState
+): Promise<void> {
+  await ensureUserProfileDoc(user);
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  pendingState = null;
+  await writeCloudAppState(user, state);
 }
 
 async function writeCloudAppState(user: User, state: LocalStoreState): Promise<void> {
@@ -156,6 +401,7 @@ async function writeCloudAppState(user: User, state: LocalStoreState): Promise<v
   const stateRef = doc(db, 'users', user.uid, 'appState', 'main');
   const cleanState = stripUndefined({
     ...state,
+    isAutoSeedOnly: false,
     user: {
       ...state.user,
       uid: user.uid,
@@ -174,7 +420,6 @@ async function writeCloudAppState(user: User, state: LocalStoreState): Promise<v
       updatedAt: serverTimestamp(),
     });
   } catch (updateErr) {
-    // If document doesn't exist yet, ensure parent profile then create it
     try {
       await ensureUserProfileDoc(user);
       await setDoc(stateRef, {
@@ -186,36 +431,4 @@ async function writeCloudAppState(user: User, state: LocalStoreState): Promise<v
       handleFirestoreError(createErr ?? updateErr, OperationType.WRITE, path);
     }
   }
-}
-
-/* ───────── Telegram: поштова скринька між ботом (GitHub Actions) і застосунком ───────── */
-
-export interface TelegramInboxItem {
-  docId: string;
-  updateId: number;
-  text?: string;
-  caption?: string;
-  fileName?: string;
-  documentText?: string;
-}
-
-export async function fetchTelegramInbox(user: User): Promise<TelegramInboxItem[]> {
-  const snap = await getDocs(collection(db, 'users', user.uid, 'telegramInbox'));
-  const items = snap.docs.map((d) => {
-    const data = d.data() as Omit<TelegramInboxItem, 'docId'>;
-    return { ...data, docId: d.id, updateId: Number(data.updateId) || 0 };
-  });
-  return items.sort((a, b) => a.updateId - b.updateId);
-}
-
-export async function deleteTelegramInboxItem(user: User, docId: string): Promise<void> {
-  await deleteDoc(doc(db, 'users', user.uid, 'telegramInbox', docId));
-}
-
-/** Ставить повідомлення в чергу — його надішле GitHub Actions (там зберігається токен бота). */
-export async function enqueueTelegramMessage(user: User, text: string): Promise<void> {
-  await addDoc(collection(db, 'users', user.uid, 'telegramOutbox'), {
-    text: text.slice(0, 3900),
-    createdAt: serverTimestamp(),
-  });
 }

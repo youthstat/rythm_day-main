@@ -12,7 +12,7 @@ interface NoteItem {
 
 const TRACK_LABELS: Record<string, string> = {
   all: 'Усі',
-  english: 'Англійська B2→C1',
+  english: 'Англійська',
   yoga: 'Йога',
   debates: 'Дебати',
   self_dev: 'Щось нове',
@@ -144,7 +144,7 @@ export const NotesView: React.FC = () => {
               onClick={() => setTrackFilter(k)}
               className={`min-h-[36px] rounded-lg px-3 text-xs font-medium whitespace-nowrap ${
                 trackFilter === k
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                  ? 'bg-white text-slate-900 dark:bg-slate-800 dark:text-slate-100'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >

@@ -68,6 +68,7 @@ export const DebatesWorkspace: React.FC<DebatesWorkspaceProps> = ({
   const handleDelete = async (id: number) => {
     await apiFetch(`/api/debates/${id}`, { method: 'DELETE' });
     await loadDebates();
+    onRefresh();
   };
 
   return (

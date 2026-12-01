@@ -1,6 +1,6 @@
 {
   "firestore": {
-    "database": "(default)",
+    "database": "ai-studio-rythmdaymain-43a42c17-70f3-4aed-b6ec-0b221bed1ea7",
     "rules": "firestore.rules"
   }
 }

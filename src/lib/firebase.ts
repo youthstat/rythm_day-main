@@ -1,11 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { GoogleAuthProvider, getAuth, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { APP_CONFIG } from '../config/appConfig.ts';
 
 const app = initializeApp(firebaseConfig);
 
-// Якщо потрібна база «(default)» — задай VITE_FIRESTORE_DB_ID=(default) під час збірки.
 const databaseId = String(
   import.meta.env.VITE_FIRESTORE_DB_ID ?? firebaseConfig.firestoreDatabaseId ?? ''
 );
@@ -13,6 +13,34 @@ export const db =
   databaseId && databaseId !== '(default)' ? getFirestore(app, databaseId) : getFirestore(app);
 
 export const auth = getAuth(app);
+
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+void testConnection();
+
+export async function connectOwnerGoogleAccount(): Promise<User> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({
+    login_hint: APP_CONFIG.ownerEmail,
+    prompt: 'select_account',
+  });
+  const cred = await signInWithPopup(auth, provider);
+  const email = (cred.user.email || '').trim().toLowerCase();
+  if (email !== APP_CONFIG.ownerEmail.toLowerCase()) {
+    await signOut(auth);
+    throw new Error(
+      `Хмарна база підключена лише до акаунта ${APP_CONFIG.ownerEmail}. Ви увійшли як ${cred.user.email || 'невідомий акаунт'}.`
+    );
+  }
+  return cred.user;
+}
 
 export enum OperationType {
   CREATE = 'create',

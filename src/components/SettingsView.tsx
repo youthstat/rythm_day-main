@@ -1,71 +1,65 @@
 import React, { useEffect, useState } from 'react';
-import { signOut } from 'firebase/auth';
-import { auth } from '../lib/firebase.ts';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { auth, connectOwnerGoogleAccount } from '../lib/firebase.ts';
 import { apiFetch } from '../lib/api.ts';
 import { APP_CONFIG } from '../config/appConfig.ts';
 import { UNLOCK_KEY } from './AuthScreen.tsx';
-import { exportLocalBackupJson, importLocalBackupJson } from '../lib/localStore.ts';
+import {
+  exportLocalBackupJson,
+  forceCloudSyncNow,
+  getWordBaseStatus,
+  hydrateLocalStoreFromCloud,
+  importLocalBackupJson,
+  saveCurrentWordsAsFirebaseBase,
+} from '../lib/localStore.ts';
+import {
+  DEFAULT_REMINDER_SETTINGS,
+  fireBrowserNotification,
+  getBrowserNotificationStatus,
+  requestBrowserNotificationPermission,
+} from '../lib/notifications.ts';
 import { PWAInstallButton } from '../hooks/usePWAInstall.tsx';
-import type { DashboardResponse, ScheduleItem } from '../types/app.ts';
-import { Bell, Code2, Download, LogOut, Send, Upload } from 'lucide-react';
+import type { DashboardResponse, ReminderSettings, ScheduleItem } from '../types/app.ts';
+import { Bell, Cloud, CloudOff, Download, LogOut, RefreshCw, Upload } from 'lucide-react';
 
 interface SettingsViewProps {
   dashboard: DashboardResponse;
   onRefresh: () => void;
   onSignOut?: () => void;
-  onOpenDeveloperWindow?: () => void;
-}
-
-interface TelegramStatusResponse {
-  link: {
-    linkCode: string | null;
-    telegramUserId: string | null;
-    telegramUsername: string | null;
-    connectedAt: string | null;
-    reminderTime: string;
-  } | null;
-  botUsername: string;
-  cloudReady?: boolean;
-  digestPreview?: string;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   dashboard,
   onRefresh,
   onSignOut,
-  onOpenDeveloperWindow,
 }) => {
   const [accent, setAccent] = useState<'US' | 'UK'>(dashboard.user.accent);
   const [schedule, setSchedule] = useState<ScheduleItem[]>(dashboard.user.scheduleJson || []);
   const [retention, setRetention] = useState(
     dashboard.user.adaptiveSettingsJson?.requestRetention ?? 0.9
   );
+  const [reminders, setReminders] = useState<ReminderSettings>(
+    dashboard.user.reminderSettingsJson || DEFAULT_REMINDER_SETTINGS
+  );
+  const [notifPerm, setNotifPerm] = useState<'unsupported' | NotificationPermission>(() =>
+    getBrowserNotificationStatus()
+  );
+  const [reminderTestMsg, setReminderTestMsg] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  // Telegram
-  const [tgStatus, setTgStatus] = useState<TelegramStatusResponse | null>(null);
-  const [reminderTime, setReminderTime] = useState('20:00');
-  const [reminderSaved, setReminderSaved] = useState(false);
-  const [digestResult, setDigestResult] = useState<string | null>(null);
-  const [sendingDigest, setSendingDigest] = useState(false);
-  const [simInput, setSimInput] = useState('');
-  const [simReplies, setSimReplies] = useState<string[]>([]);
-  const [syncingTg, setSyncingTg] = useState(false);
+  // Firebase Cloud Sync
+  const [cloudUser, setCloudUser] = useState<User | null>(() => auth.currentUser);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudMsg, setCloudMsg] = useState<string | null>(null);
+  const [baseStatus, setBaseStatus] = useState(() => getWordBaseStatus());
 
   const [importMsg, setImportMsg] = useState<string | null>(null);
 
-  const loadTg = async () => {
-    try {
-      const res = await apiFetch<TelegramStatusResponse>('/api/telegram/status');
-      setTgStatus(res);
-      if (res.link?.reminderTime) setReminderTime(res.link.reminderTime);
-    } catch {
-      // ignore
-    }
-  };
-
   useEffect(() => {
-    loadTg();
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setCloudUser(u);
+    });
+    return () => unsub();
   }, []);
 
   const handleSavePrefs = async () => {
@@ -75,90 +69,109 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       body: JSON.stringify({
         accent,
         scheduleJson: schedule,
+        reminderSettingsJson: reminders,
         adaptiveSettingsJson: {
           ...(dashboard.user.adaptiveSettingsJson || {
             highAccuracyNewLimit: 9,
             midAccuracyNewLimit: 6,
             pauseQueueThreshold: 60,
-            telegramReminderTime: reminderTime,
           }),
           requestRetention: retention,
-          telegramReminderTime: reminderTime,
         },
       }),
     });
-    setSaveMessage('Налаштування збережено ✓');
+    setSaveMessage('Налаштування та сповіщення збережено ✓');
     onRefresh();
   };
 
-  const handleSaveReminderTime = async () => {
-    setReminderSaved(false);
-    await apiFetch('/api/telegram/reminder', {
-      method: 'POST',
-      body: JSON.stringify({ reminderTime }),
-    });
-    setReminderSaved(true);
-    await loadTg();
-  };
-
-  const handleSendDigestNow = async () => {
-    setSendingDigest(true);
-    setDigestResult(null);
-    try {
-      const res = await apiFetch<{
-        sent: boolean;
-        previewOnly?: boolean;
-        digest: string;
-        message?: string;
-      }>('/api/telegram/send-digest', { method: 'POST' });
-      if (res.sent) {
-        setDigestResult('Сповіщення з розкладом і дедлайнами надіслано в Telegram ✓');
-      } else {
-        setDigestResult(
-          res.message ||
-            'Режим перегляду: ось текст нагадування, який бот надішле після підключення.'
-        );
-      }
-      await loadTg();
-    } catch (err: unknown) {
-      setDigestResult(err instanceof Error ? err.message : 'Помилка надсилання');
-    } finally {
-      setSendingDigest(false);
-    }
-  };
-
-  const handleSyncTg = async () => {
-    setSyncingTg(true);
-    setDigestResult(null);
-    try {
-      const res = await apiFetch<{ connected: boolean; syncedCount: number; message?: string }>(
-        '/api/telegram/sync',
-        { method: 'POST' }
+  const handleRequestBrowserNotif = async () => {
+    const res = await requestBrowserNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      fireBrowserNotification(
+        'Ритм Дня — сповіщення увімкнено',
+        'Нагадування про англійську, розклад і дедлайни працюватимуть автоматично.'
       );
-      setDigestResult(res.message || 'Синхронізацію виконано ✓');
-      await loadTg();
-      if (res.syncedCount > 0 || res.connected) {
-        onRefresh();
-      }
-    } catch (err: unknown) {
-      setDigestResult(err instanceof Error ? err.message : 'Не вдалося синхронізувати Telegram');
-    } finally {
-      setSyncingTg(false);
+      setReminderTestMsg('Дозвіл надано! Тестове сповіщення надіслано ✓');
+    } else if (res === 'denied') {
+      setReminderTestMsg(
+        'Браузер заблокував сповіщення. Можна дозволити в налаштуваннях сайту, а банери в додатку працюватимуть усе одно.'
+      );
     }
   };
 
-  const handleSimulateTg = async () => {
-    if (!simInput.trim()) return;
+  const handleTestReminder = async () => {
+    setReminderTestMsg(null);
+    if (notifPerm === 'default') {
+      await handleRequestBrowserNotif();
+      return;
+    }
+    if (notifPerm === 'granted') {
+      fireBrowserNotification(
+        'Ритм Дня: час практики',
+        `До повторення: ${dashboard.dueCardsCount} карток · Дедлайнів сьогодні: ${(dashboard.tasks || []).filter((t) => !t.completed && t.scheduledDate === dashboard.today).length}.`
+      );
+      setReminderTestMsg('Тестове push-сповіщення надіслано ✓');
+    } else {
+      setReminderTestMsg(
+        'Push-сповіщення браузера недоступні або вимкнені, але банери нагадувань у додатку активні.'
+      );
+    }
+  };
+
+  const handleConnectCloud = async () => {
+    setCloudBusy(true);
+    setCloudMsg(null);
     try {
-      const res = await apiFetch<{ replies: string[] }>('/api/telegram/simulate', {
-        method: 'POST',
-        body: JSON.stringify({ text: simInput.trim() }),
-      });
-      setSimReplies(res.replies || []);
-      setSimInput('');
+      const user = await connectOwnerGoogleAccount();
+      await hydrateLocalStoreFromCloud(user);
+      setCloudMsg(`Хмару Firebase підключено (${user.email}) ✓`);
       onRefresh();
     } catch (err: unknown) {
-      setSimReplies([err instanceof Error ? err.message : 'Помилка симуляції']);
+      setCloudMsg(err instanceof Error ? err.message : 'Не вдалося підключити Firebase');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setCloudBusy(true);
+    setCloudMsg(null);
+    try {
+      await forceCloudSyncNow();
+      setBaseStatus(getWordBaseStatus());
+      setCloudMsg('Усі слова, правила та прогрес синхронізовано з Firebase ✓');
+      onRefresh();
+    } catch (err: unknown) {
+      setCloudMsg(err instanceof Error ? err.message : 'Помилка синхронізації');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleSaveAsBase = async () => {
+    setCloudBusy(true);
+    setCloudMsg(null);
+    try {
+      const res = await saveCurrentWordsAsFirebaseBase();
+      setBaseStatus(getWordBaseStatus());
+      setCloudMsg(`Зафіксовано ${res.count} слів у Firebase як основну базу ✓`);
+      onRefresh();
+    } catch (err: unknown) {
+      setCloudMsg(err instanceof Error ? err.message : 'Не вдалося зафіксувати базу у Firebase');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleDisconnectCloud = async () => {
+    setCloudBusy(true);
+    setCloudMsg(null);
+    try {
+      await signOut(auth);
+      setCloudMsg('Хмарну синхронізацію вимкнено (дані збережено локально).');
+    } finally {
+      setCloudBusy(false);
     }
   };
 
@@ -179,34 +192,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const text = await file.text();
       importLocalBackupJson(text);
-      setImportMsg('Резервну копію імпортовано в локальне сховище ✓');
+      setImportMsg('Резервну копію імпортовано ✓');
       onRefresh();
     } catch {
       setImportMsg('Не вдалося прочитати JSON-файл резервної копії.');
     }
   };
 
-  const handleSignOut = async () => {
+  const handleLockApp = () => {
     try {
       window.localStorage.removeItem(UNLOCK_KEY);
     } catch {
       // ignore
     }
-    if (auth.currentUser) {
-      await signOut(auth);
-    }
     onSignOut?.();
   };
+
+  const isOwnerCloudConnected =
+    Boolean(cloudUser) &&
+    (cloudUser?.email || '').trim().toLowerCase() === APP_CONFIG.ownerEmail.toLowerCase();
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-50">
             Налаштування
           </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            {dashboard.user.email} · Рівень B2 → C1 · Часовий пояс: {dashboard.user.timezone}
+          <p className="mt-1 text-sm text-slate-400">
+            Персональна щоденна практика · Часовий пояс: {dashboard.user.timezone}
           </p>
         </div>
 
@@ -216,23 +230,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Learning, Schedule & GitHub Pages Config */}
+        {/* Learning & Schedule Config */}
         <div className="lg:col-span-7 space-y-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-5">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
             <h2 className="text-base font-bold">Параметри навчання та розкладу</h2>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs text-slate-500 mb-1">Вимова за замовчуванням</label>
-                <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+                <label className="block text-xs text-slate-400 mb-1">Вимова за замовчуванням</label>
+                <div className="flex rounded-xl bg-slate-800 p-1">
                   {(['US', 'UK'] as const).map((a) => (
                     <button
                       key={a}
                       onClick={() => setAccent(a)}
                       className={`flex-1 min-h-[36px] rounded-lg text-xs font-semibold ${
                         accent === a
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
-                          : 'text-slate-600 dark:text-slate-400'
+                          ? 'bg-slate-900 text-slate-100'
+                          : 'text-slate-400'
                       }`}
                     >
                       {a}
@@ -242,7 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs text-slate-500 mb-1">
+                <label className="block text-xs text-slate-400 mb-1">
                   Ціль запам’ятовування FSRS: {Math.round(retention * 100)}%
                 </label>
                 <input
@@ -258,7 +272,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-500">Години щоденного розкладу</p>
+              <p className="text-xs font-semibold text-slate-400">Години щоденного розкладу</p>
               {schedule.map((item, idx) => (
                 <div key={item.id} className="grid grid-cols-12 gap-2 items-center">
                   <input
@@ -269,7 +283,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       next[idx] = { ...item, time: e.target.value };
                       setSchedule(next);
                     }}
-                    className="col-span-4 sm:col-span-3 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                    className="col-span-4 sm:col-span-3 min-h-[40px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs tabular-nums"
                   />
                   <input
                     value={item.title}
@@ -278,7 +292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       next[idx] = { ...item, title: e.target.value };
                       setSchedule(next);
                     }}
-                    className="col-span-8 sm:col-span-6 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="col-span-8 sm:col-span-6 min-h-[40px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs"
                   />
                   <input
                     value={item.duration}
@@ -287,7 +301,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       next[idx] = { ...item, duration: e.target.value };
                       setSchedule(next);
                     }}
-                    className="col-span-12 sm:col-span-3 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="col-span-12 sm:col-span-3 min-h-[40px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs"
                   />
                 </div>
               ))}
@@ -301,157 +315,230 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Зберегти налаштування
               </button>
               {saveMessage && (
-                <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                <span className="text-xs font-medium text-emerald-400">
                   {saveMessage}
                 </span>
               )}
             </div>
           </div>
 
+          {/* Study & Deadline Reminders Card */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bell className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-base font-bold text-slate-100">
+                  Сповіщення та нагадування
+                </h2>
+              </div>
+              <span className="text-xs text-slate-400">
+                Браузер:{' '}
+                <strong className="text-slate-200">
+                  {notifPerm === 'granted'
+                    ? 'дозволено'
+                    : notifPerm === 'denied'
+                      ? 'заблоковано'
+                      : notifPerm === 'unsupported'
+                        ? 'лише банери в додатку'
+                        : 'очікує дозволу'}
+                </strong>
+              </span>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-slate-200">Увімкнути нагадування про навчання й дедлайни</span>
+                <input
+                  type="checkbox"
+                  checked={reminders.enabled}
+                  onChange={(e) =>
+                    setReminders((r) => ({ ...r, enabled: e.target.checked }))
+                  }
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-600"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-slate-200">Push-сповіщення у браузері / PWA</span>
+                <input
+                  type="checkbox"
+                  checked={reminders.browserNotifications}
+                  onChange={(e) =>
+                    setReminders((r) => ({ ...r, browserNotifications: e.target.checked }))
+                  }
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-600"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-slate-200">
+                  Вечірнє нагадування (після 18:00), якщо лишились слова до повторення
+                </span>
+                <input
+                  type="checkbox"
+                  checked={reminders.missedReviewAlert}
+                  onChange={(e) =>
+                    setReminders((r) => ({ ...r, missedReviewAlert: e.target.checked }))
+                  }
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-600"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Щоденний час нагадування про англійську
+                </label>
+                <input
+                  type="time"
+                  value={reminders.studyTime}
+                  onChange={(e) =>
+                    setReminders((r) => ({ ...r, studyTime: e.target.value || '09:00' }))
+                  }
+                  className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Нагадувати до дедлайну завдання за
+                </label>
+                <select
+                  value={reminders.taskLeadMinutes}
+                  onChange={(e) =>
+                    setReminders((r) => ({ ...r, taskLeadMinutes: Number(e.target.value) || 30 }))
+                  }
+                  className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
+                >
+                  <option value={15}>15 хвилин</option>
+                  <option value={30}>30 хвилин</option>
+                  <option value={60}>1 годину</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={() => void handleRequestBrowserNotif()}
+                  className="min-h-[40px] rounded-xl border border-emerald-700/70 bg-emerald-950/30 px-3.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60"
+                >
+                  Дозволити push-сповіщення
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleTestReminder()}
+                className="min-h-[40px] rounded-xl border border-slate-700 px-3.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+              >
+                Перевірити сповіщення
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePrefs}
+                className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+              >
+                Зберегти нагадування
+              </button>
+            </div>
+
+            {reminderTestMsg && (
+              <p className="text-xs font-medium text-emerald-400">{reminderTestMsg}</p>
+            )}
+          </div>
         </div>
 
-        {/* Telegram Schedule & Deadlines + Backup + Account */}
+        {/* Firebase Cloud Sync + Backup + Lock */}
         <div className="lg:col-span-5 space-y-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
-                <h2 className="text-base font-bold">Telegram-бот і нагадування</h2>
-              </div>
-              <a
-                href={`https://t.me/${tgStatus?.botUsername || APP_CONFIG.telegramBotUsername}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
-              >
-                @{tgStatus?.botUsername || APP_CONFIG.telegramBotUsername} ↗
-              </a>
-            </div>
-
-            <div className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600 dark:bg-slate-950/60 dark:text-slate-300 space-y-1">
-              <p className="font-semibold text-slate-800 dark:text-slate-100">
-                Що можна писати боту напряму в Telegram:
-              </p>
-              <p>• Фідбек репетитора: <code>фідбек: текст</code> або надішли <code>.md / .txt</code> файл</p>
-              <p>• Посилання на сайт у боті: <code>/web</code> або кнопка <code>🌐 Відкрити сайт</code></p>
-              <p>• Завдання з дедлайном: <code>завдання на завтра: подивитись відео до 18:00</code></p>
-              <p>• Точна дата: <code>/add 2026-12-01 | Назва | 2026-12-01 20:00</code></p>
-              <p>• Розклад і дедлайни: <code>/today</code>, <code>/tomorrow</code>, <code>/deadlines</code> або <code>розклад</code></p>
-              <p>• Слово в словник: <code>resilient - стійкий</code> (або <code>/list</code>, <code>/undo</code>)</p>
-            </div>
-
-            <div className="text-xs text-slate-500 space-y-1">
-              <div>
-                Чат:{' '}
-                <strong className="text-slate-900 dark:text-slate-100">
-                  {tgStatus?.link?.telegramUserId
-                    ? `Підключено (ID ${tgStatus.link.telegramUserId})`
-                    : 'Не підключено'}
-                </strong>
-              </div>
-              <div>
-                Хмара Firebase:{' '}
-                <strong className={tgStatus?.cloudReady ? 'text-emerald-400' : 'text-amber-400'}>
-                  {tgStatus?.cloudReady
-                    ? 'Підключено — бот і застосунок обмінюються через Firestore'
-                    : 'Немає з’єднання (працює лише локально)'}
-                </strong>
-              </div>
-              <div>
-                Бот працює через GitHub Actions (токен лежить у Secrets репозиторію), відповідає раз на ~10 хв.
-              </div>
-            </div>
-
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
             <div className="flex items-center gap-2">
-              <label className="text-xs text-slate-500">Час щоденного нагадування:</label>
-              <input
-                type="time"
-                value={reminderTime}
-                onChange={(e) => setReminderTime(e.target.value)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
-              <button
-                onClick={handleSaveReminderTime}
-                className="min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs font-medium dark:border-slate-700"
-              >
-                Ок
-              </button>
-              {reminderSaved && (
-                <span className="text-xs text-emerald-700 dark:text-emerald-400">✓</span>
+              {isOwnerCloudConnected ? (
+                <Cloud className="h-4 w-4 text-emerald-400" />
+              ) : (
+                <CloudOff className="h-4 w-4 text-amber-400" />
               )}
+              <h2 className="text-base font-bold">Хмарна база даних (Firebase)</h2>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                onClick={handleSendDigestNow}
-                disabled={sendingDigest}
-                className="min-h-[44px] rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
-              >
-                {sendingDigest ? 'Надсилаю...' : 'Надіслати розклад і дедлайни зараз'}
-              </button>
-              <button
-                onClick={handleSyncTg}
-                disabled={syncingTg}
-                className="sm:col-span-2 min-h-[40px] rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-60"
-              >
-                {syncingTg ? 'Перевіряю бота...' : 'Забрати нові повідомлення з бота'}
-              </button>
-            </div>
+            <p className="text-xs leading-relaxed text-slate-300">
+              {isOwnerCloudConnected
+                ? `Підключено до акаунта ${cloudUser?.email}. Усі слова, фідбеки, правила й прогрес автоматично зберігаються у Firestore.`
+                : `База Firebase вже налаштована автоматично — нічого вводити вручну не потрібно. Натисни кнопку нижче, щоб підтвердити вхід у Google (${APP_CONFIG.ownerEmail}) і зберегти всі слова та прогрес у хмарі.`}
+            </p>
 
-            {digestResult && (
-              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                {digestResult}
-              </p>
-            )}
-
-            {tgStatus?.digestPreview && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs whitespace-pre-wrap text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
-                <p className="text-[11px] font-semibold text-slate-500 mb-1.5">
-                  Текст сьогоднішнього сповіщення:
-                </p>
-                {tgStatus.digestPreview}
-              </div>
-            )}
-
-            {/* Built-in Bot Test Console */}
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-              <p className="text-xs font-semibold text-slate-500">
-                Швидка перевірка бота (команда або слово)
-              </p>
-              <div className="flex gap-2">
-                <input
-                  value={simInput}
-                  onChange={(e) => setSimInput(e.target.value)}
-                  placeholder="/today, /deadlines або serendipity - випадковість"
-                  className="flex-1 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
-                />
+            {isOwnerCloudConnected ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={() => void handleSyncNow()}
+                    className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    {cloudBusy ? 'Синхронізація...' : 'Синхронізувати зараз'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={() => void handleDisconnectCloud()}
+                    className="min-h-[44px] rounded-xl border border-slate-700 px-3.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  >
+                    Відключити
+                  </button>
+                </div>
                 <button
-                  onClick={handleSimulateTg}
-                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-emerald-700 px-3 text-white"
-                  aria-label="Надіслати боту"
+                  type="button"
+                  disabled={cloudBusy || baseStatus.wordsCount === 0}
+                  onClick={() => void handleSaveAsBase()}
+                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700/70 bg-emerald-950/30 px-4 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60 disabled:opacity-60"
                 >
-                  <Send className="h-4 w-4" />
+                  <Cloud className="h-4 w-4" />
+                  {`Зафіксувати ${baseStatus.wordsCount} слів як базу в Firebase`}
                 </button>
               </div>
-              {simReplies.length > 0 && (
-                <div className="rounded-xl bg-slate-50 p-3 text-xs whitespace-pre-wrap text-slate-700 dark:bg-slate-950/60 dark:text-slate-300">
-                  {simReplies.join('\n\n')}
-                </div>
-              )}
-            </div>
+            ) : (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={() => void handleConnectCloud()}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                >
+                  <Cloud className="h-4 w-4" />
+                  {cloudBusy ? 'Підключення...' : 'Підключити хмару та синхронізувати'}
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudBusy || baseStatus.wordsCount === 0}
+                  onClick={() => void handleSaveAsBase()}
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 px-4 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-60"
+                >
+                  {cloudBusy
+                    ? 'Збереження у Firebase...'
+                    : `Зафіксувати поточні ${baseStatus.wordsCount} слів як базу`}
+                </button>
+              </div>
+            )}
+
+            {cloudMsg && (
+              <p className="text-xs font-medium text-emerald-400">{cloudMsg}</p>
+            )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 space-y-3">
-            <h2 className="text-base font-bold">Резервна копія та акаунт</h2>
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+            <h2 className="text-base font-bold">Резервна копія та блокування</h2>
             <button
               onClick={handleDownloadBackup}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 text-sm font-medium hover:bg-slate-800"
             >
               <Download className="h-4 w-4" />
               Завантажити повну копію (JSON)
             </button>
 
-            <label className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer">
+            <label className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 text-sm font-medium hover:bg-slate-800 cursor-pointer">
               <Upload className="h-4 w-4" />
               Імпортувати копію у локальне сховище
               <input
@@ -462,27 +549,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </label>
             {importMsg && (
-              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              <p className="text-xs font-medium text-emerald-400">
                 {importMsg}
               </p>
             )}
 
-            {onOpenDeveloperWindow && (
-              <button
-                onClick={onOpenDeveloperWindow}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700/60 bg-emerald-950/30 text-sm font-semibold text-emerald-300 hover:bg-emerald-950/60"
-              >
-                <Code2 className="h-4 w-4" />
-                Відкрити вікно розробника
-              </button>
-            )}
-
             <button
-              onClick={handleSignOut}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 text-sm font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/40"
+              onClick={handleLockApp}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-900 text-sm font-medium text-rose-400 hover:bg-rose-950/40"
             >
               <LogOut className="h-4 w-4" />
-              Вийти з акаунта
+              Заблокувати додаток (вихід)
             </button>
           </div>
         </div>

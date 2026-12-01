@@ -53,7 +53,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onUnlock }) => {
           />
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-50">Ритм Дня</h1>
-            <p className="text-sm text-slate-400">Особистий простір · B2 → C1</p>
+            <p className="text-sm text-slate-400">Особистий простір щоденного ритму</p>
           </div>
         </div>
 

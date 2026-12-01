@@ -6,7 +6,7 @@ export type TaskTrack = 'english' | 'yoga' | 'debates' | 'self_dev' | 'screenwri
 
 const TRACK_OPTIONS: Array<{ id: TaskTrack; label: string }> = [
   { id: 'general', label: 'Загальне' },
-  { id: 'english', label: 'Англійська B2→C1' },
+  { id: 'english', label: 'Англійська' },
   { id: 'yoga', label: 'Йога' },
   { id: 'debates', label: 'Дебати' },
   { id: 'self_dev', label: 'Щось нове' },
@@ -80,7 +80,7 @@ export const QuickTaskModal: React.FC<QuickTaskModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
             aria-label="Закрити"
           >
             <X className="h-5 w-5" />
@@ -246,7 +246,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
             aria-label="Закрити"
           >
             <X className="h-5 w-5" />
